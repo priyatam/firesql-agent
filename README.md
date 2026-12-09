@@ -152,9 +152,9 @@ Inside the CLI:
 
 1. `src/cli.py` — The REPL loop, drawn with [rich](https://github.com/Textualize/rich): highlighted SQL, result tables, a progress spinner and a stats line
 2. `src/chat.py` — Chat mode (v0.1): prompt, one LLM call, guard, run, repair once. Also `Config`, `Turn`, the SQL guard and `make_session` (one interface over both modes)
-3. `src/agent.py` — Agent mode (v0.2): the Strands agent, its read-only schema tools, and loop limits
-4. `src/context.py` — Builds the briefing from the schema, column docs and sampled values
-5. `src/db.py` — The only module that opens database connections: SQLAlchemy, read-only sessions and a per-query time limit for SQLite, PostgreSQL, MySQL and MariaDB
+3. `src/agent.py` — Agent mode (v0.2): the Strands agent loop, its limits, and the tool surface (thin wrappers over `context.py` and `db.py`)
+4. `src/context.py` — Schema knowledge: the table models, the briefing from schema, column docs and real values, and lookups such as `find_table`
+5. `src/db.py` — Owns every connection and query (including `top_values` for the agent's sampling tool): SQLAlchemy, read-only sessions and a per-query time limit for SQLite, PostgreSQL, MySQL and MariaDB
 6. `src/fireworks.py` — A minimal Fireworks chat-completions client (standard library only)
 7. `src/eval.py` — Runs the baseline and each mode on the dev, golden or follow-up questions; writes `eval/report_<set>.json` and `eval/dev_answers.json`
 8. `src/golden.py` — Generates the synthetic golden set (questions first, then SQL verified by agreement) into `eval/golden_questions.json`

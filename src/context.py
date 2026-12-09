@@ -1,4 +1,8 @@
-"""Build the model's briefing about the database: schema, column docs, and real values.
+"""Schema knowledge: reads the database's tables, column notes and real values, and renders them for the model.
+
+This module owns what the model knows about the schema: the Table and Column models, the cached inspection,
+the briefing and outline, and lookups over them (find_table). It never opens a connection itself; its
+inspection queries go through db.py. Everything after inspection is pure.
 
 This is BIRD's "database + external knowledge" input. The column-description CSVs explain
 cryptic names and codes; values read from the data itself correct places where the docs
@@ -12,11 +16,12 @@ caches the result in .cache/ until the database file, the docs or this module ch
 --refresh-schema), so later starts take milliseconds.
 
 Column notes come from a directory of CSVs, one per table, in the format of data/database_description/
-(--docs-dir), and otherwise from comments stored in the database. `render_briefing` is pure.
+(--docs-dir), and otherwise from comments stored in the database.
 """
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -28,7 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from sqlalchemy.engine import Engine
 
 from src import db
-from src.utils import DOCS_DIR, ROOT, load_column_descriptions
+from src.utils import DOCS_DIR, ROOT
 
 MAX_LISTED_VALUES = 100  # list every distinct value of text columns with at most this many
 NUMBER_RE = re.compile(r"^-?\d+(\.\d+)?$")
@@ -85,6 +90,13 @@ def qualified(table: Table) -> str:
     return f"{table.schema_name}.{table.name}" if table.schema_name else table.name
 
 
+def find_table(tables: tuple[Table, ...], name: str) -> Table | None:
+    """The table a model named, plain or schema-qualified, ignoring quotes and backticks; None if there is none."""
+    wanted = name.strip().replace('"', "").replace("`", "")
+    exact = next((t for t in tables if qualified(t) == wanted), None)
+    return exact or next((t for t in tables if t.name == wanted), None)
+
+
 def cache_path(engine: Engine, cache_dir: Path = CACHE_DIR, docs_dir: Path = DOCS_DIR, schemas: tuple[str, ...] = ()) -> Path:
     return cache_dir / f"schema-{schema_key(engine, docs_dir, schemas)}.json"
 
@@ -124,8 +136,13 @@ def load_docs(docs_dir: Path = DOCS_DIR) -> dict[str, tuple[ColumnDoc, ...]]:
     """Column docs per table (file stem, e.g. loan.csv or sales.orders.csv), parsed from the CSVs."""
     if not docs_dir.is_dir():
         return {}
-    rows_by_table = load_column_descriptions(str(docs_dir))
-    return {table: tuple(ColumnDoc.model_validate(row) for row in rows) for table, rows in rows_by_table.items()}
+    return {path.stem: _read_column_docs(path) for path in sorted(docs_dir.glob("*.csv"))}
+
+
+def _read_column_docs(path: Path) -> tuple[ColumnDoc, ...]:
+    """One description CSV: utf-8-sig, header row, file stem is the table name."""
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        return tuple(ColumnDoc.model_validate(dict(row)) for row in csv.DictReader(handle))
 
 
 def inspect_database(engine: Engine, docs: dict[str, tuple[ColumnDoc, ...]], schemas: tuple[str, ...] = ()) -> tuple[Table, ...]:

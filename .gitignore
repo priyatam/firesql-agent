@@ -44,3 +44,6 @@ data/financial.sqlite
 
 # Local validation sandbox
 .validation-sandbox/
+
+# Local documents, never committed
+email.pdf

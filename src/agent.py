@@ -1,10 +1,13 @@
-"""Agent mode (v0.2): a Strands agent that explores the schema with tools before answering.
+"""Agent mode: a Strands agent on Fireworks that writes SQL, tests it with tools, and returns a Turn.
 
-One fixed path: prompt -> write SQL -> test it once with run_sql -> final {reasoning, sql}.
-This module then runs the final SQL itself, so agent mode returns the same Turn as chat mode.
-While the full briefing fits (MAX_BRIEFING_CHARS), it goes in the cached system prompt, so the agent
-needs no schema lookups. Larger schemas get the compact outline, and the agent fetches column notes
-and coded values with tools on demand.
+This module owns the agent loop and its tool surface: the prompt, the tool names and descriptions the model
+reads, the per-question limits, and the final run of the SQL. The tools are thin adapters: schema knowledge
+lives in context.py and every database query in db.py, so a new tool is a few lines here.
+
+One fixed path: prompt -> write SQL -> test it once with run_sql -> final {reasoning, sql}, which this module
+guards and runs itself, so agent mode returns the same Turn as chat mode. While the full briefing fits
+(MAX_BRIEFING_CHARS) it sits in the cached system prompt; larger schemas get the outline, and the agent
+fetches column notes and values with tools.
 """
 
 from __future__ import annotations
@@ -14,7 +17,6 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import sqlalchemy as sa
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.engine import Engine
 from strands import Agent, tool
@@ -31,7 +33,14 @@ from src.chat import (
     for_dialect,
     guard_sql,
 )
-from src.context import Table, qualified, render_briefing, render_outline, render_table
+from src.context import (
+    Table,
+    find_table,
+    qualified,
+    render_briefing,
+    render_outline,
+    render_table,
+)
 from src.fireworks import Usage
 
 BASE_URL = "https://api.fireworks.ai/inference/v1"
@@ -92,11 +101,6 @@ def build_model(cfg: Config, api_key: str) -> OpenAIModel:
 
 def build_tools(tables: tuple[Table, ...], engine: Engine, cfg: Config) -> list:
     """Read-only tools. Strands runs tools on worker threads; the engine hands each call its own connection."""
-    by_name = {**{t.name: t for t in tables}, **{qualified(t): t for t in tables}}
-    find = lambda name: by_name.get(name.strip().replace('"', "").replace("`", ""))
-
-    def query(sql: str, max_rows: int):
-        return db.query(engine, sql, timeout_s=cfg.sql_timeout_s, max_rows=max_rows)
 
     @tool
     def list_tables() -> str:
@@ -106,26 +110,23 @@ def build_tools(tables: tuple[Table, ...], engine: Engine, cfg: Config) -> list:
     @tool
     def describe_table(table: str) -> str:
         """Column meanings, notes, stored formats and the full list of values for coded columns of one table."""
-        t = find(table)
+        t = find_table(tables, table)
         return render_table(t) if t else f"No table named {table!r}. Tables: {', '.join(qualified(t) for t in tables)}"
 
     @tool
     def sample_values(table: str, column: str, limit: int = 20) -> str:
         """The most common distinct stored values of one column, with counts."""
-        t = find(table)
+        t = find_table(tables, table)
         if t is None or column not in {c.name for c in t.columns}:
             return f"No column {column!r} in table {table!r}."
-        col = sa.column(column)
-        n = sa.func.count().label("n")
-        sql = sa.select(col, n).select_from(sa.table(t.name, col, schema=t.schema_name)).group_by(col).order_by(n.desc()).limit(max(1, min(limit, 100)))
-        _, rows, _ = query(sql, 100)
+        rows = db.top_values(engine, t.name, column, schema=t.schema_name, limit=limit, timeout_s=cfg.sql_timeout_s)
         return "\n".join(f"{v!r}: {n:,}" for v, n in rows)
 
     @tool(name="run_sql")
     def run_sql_tool(sql: str) -> str:
         """Run one read-only SELECT and see the first rows, or the error. Use it to test your query."""
         try:
-            columns, rows, truncated = query(guard_sql(sql), TOOL_ROWS)
+            columns, rows, truncated = db.query(engine, guard_sql(sql), timeout_s=cfg.sql_timeout_s, max_rows=TOOL_ROWS)
         except (ReplyError, db.QueryError) as exc:
             return f"Error: {exc}"
         more = " (more rows not shown)" if truncated else ""

@@ -1,7 +1,9 @@
-"""Database access for any SQL database SQLAlchemy can reach. SQLite, PostgreSQL, MySQL and MariaDB are built in.
+"""Database access: connects to any SQL database SQLAlchemy can reach and runs read-only queries on it.
 
-This is the only module that opens database connections. Every session is read-only, and every query
-runs with a time limit and a row cap, each set the way that database supports:
+This module owns every connection and every query, the model's SQL and our own (schema inspection in
+context.py, value sampling for the agent's tools). Callers get plain tuples back and never touch a cursor.
+SQLite, PostgreSQL, MySQL and MariaDB are built in. Every session is read-only, and every query runs with a
+time limit and a row cap, each set the way that database supports:
 
   sqlite      opened with mode=ro; a progress handler stops long queries
   postgresql  SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY; SET LOCAL statement_timeout
@@ -25,8 +27,9 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine, make_url
 
-from src.utils import DB_PATH
-
+ROOT = Path(__file__).resolve().parent.parent
+DB_PATH = ROOT / "data" / "financial.sqlite"
+DEFAULT_DB_PATH = str(DB_PATH)
 DEFAULT_URL = f"sqlite:///{DB_PATH}"
 ANSI_QUOTES = "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',ANSI_QUOTES')"
 SESSION_SETUP = {  # run once on every new connection
@@ -139,6 +142,16 @@ def query(engine: Engine, sql: str | sa.Executable, *, timeout_s: float, max_row
                 raw.set_progress_handler(None, 0)
             cursor.close()
     return columns, tuple(tuple(r) for r in rows[:max_rows]), len(rows) > max_rows
+
+
+def top_values(engine: Engine, table: str, column: str, *, schema: str | None = None, limit: int = 20,
+               timeout_s: float) -> tuple[tuple[Any, int], ...]:
+    """The most common distinct values of one column with their counts, most common first (limit capped at 100)."""
+    col = sa.column(column)
+    n = sa.func.count().label("n")
+    stmt = sa.select(col, n).select_from(sa.table(table, col, schema=schema)).group_by(col).order_by(n.desc())
+    _, rows, _ = query(engine, stmt.limit(max(1, min(limit, 100))), timeout_s=timeout_s, max_rows=100)
+    return rows
 
 
 def scalar(engine: Engine, sql: str, timeout_s: float = 120.0) -> Any:

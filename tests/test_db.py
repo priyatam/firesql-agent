@@ -2,7 +2,7 @@ import pytest
 
 from src import db
 from src.agent import SYSTEM_PROMPT as AGENT_PROMPT
-from src.chat import SYSTEM_PROMPT, ReplyError, for_dialect, guard_sql
+from src.chat import DIALECTS, SYSTEM_PROMPT, ReplyError, for_dialect, guard_sql
 from src.cli import parse_args
 
 
@@ -35,15 +35,18 @@ def test_server_urls_hide_passwords_and_build_without_connecting():
 
 @pytest.mark.parametrize("dialect", ["postgresql", "mysql", "mariadb"])
 def test_prompts_name_the_connected_database(dialect):
+    name, quoting, dates = DIALECTS[dialect]
     for prompt in (SYSTEM_PROMPT, AGENT_PROMPT):
         adapted = for_dialect(prompt, dialect)
+        assert name in adapted and quoting in adapted and dates in adapted
         assert "SQLite" not in adapted and "strftime" not in adapted
 
 
 def test_sqlite_prompts_are_unchanged_and_other_databases_get_generic_rules():
     assert for_dialect(SYSTEM_PROMPT, "sqlite") == SYSTEM_PROMPT
     other = for_dialect(SYSTEM_PROMPT, "mssql")
-    assert "SQLite" not in other and "strftime" not in other and "mssql dialect" in other
+    assert "SQLite" not in other and "strftime" not in other
+    assert "mssql dialect" in other and "For dates use mssql's date functions" in other
     import sqlalchemy as sa
     assert db.is_guarded(db.connect()) and not db.is_guarded(sa.create_mock_engine("mssql://", executor=None))
 
@@ -67,11 +70,17 @@ def test_views_docs_dir_and_comments(tmp_path):
         """)
     docs = tmp_path / "docs"
     docs.mkdir()
-    (docs / "orders.csv").write_text("original_column_name,column_name,column_description,data_format,value_description\n"
-                                     "status,order status,,text,A: open; B: shipped\n")
+    # Same shape as data/database_description: a BOM, and a quoted note that spans lines.
+    (docs / "orders.csv").write_text(
+        "\ufefforiginal_column_name,column_name,column_description,data_format,value_description\n"
+        'status,order status,where it stands,text,"A: open\nB: shipped：done"\n',
+        encoding="utf-8",
+    )
     briefing = render_briefing(inspect_database(db.connect(f"sqlite:///{path}"), load_docs(docs)))
-    assert 'Table "orders" (3 rows)' in briefing and "A: open; B: shipped" in briefing and "all values: 'A', 'B'" in briefing
+    assert 'Table "orders" (3 rows)' in briefing and "order status; where it stands" in briefing
+    assert "notes: A: open; B: shipped: done" in briefing and "all values: 'A', 'B'" in briefing
     assert 'View "open_orders" (view)' in briefing
+    assert load_docs(tmp_path / "missing") == {}
 
 
 def test_cli_db_url(monkeypatch, tmp_path):
@@ -82,3 +91,10 @@ def test_cli_db_url(monkeypatch, tmp_path):
     with pytest.raises(SystemExit):
         parse_args(["--docs-dir", str(tmp_path / "missing")])
     assert parse_args(["--db-url", "postgresql+psycopg://u@h/d"]).db_url == "postgresql+psycopg://u@h/d"
+
+
+def test_top_values_counts_most_common_first_and_caps_the_limit():
+    engine = db.connect()
+    rows = db.top_values(engine, "loan", "status", limit=2, timeout_s=5)
+    assert len(rows) == 2 and rows[0][1] >= rows[1][1]
+    assert len(db.top_values(engine, "district", "A2", limit=10_000, timeout_s=5)) == 77

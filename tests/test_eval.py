@@ -4,6 +4,9 @@ from src.golden import DraftQuestion, dedupe, sql_tier, unique_names
 
 def test_rows_match_ignores_names_order_and_float_noise():
     assert rows_match([(554.0,)], [(554,)], ordered=False)
+    assert rows_match([(1.234,)], [(1.226,)], ordered=False)  # both round to 1.23
+    assert rows_match([(1.234,)], [(1.23,)], ordered=False)
+    assert not rows_match([(1.236,)], [(1.23,)], ordered=False)  # 1.24 is not 1.23
     assert rows_match([(1, "a"), (2, "b")], [(2, "b"), (1, "a")], ordered=False)
     assert not rows_match([(1,)], [(1,), (2,)], ordered=False)
 

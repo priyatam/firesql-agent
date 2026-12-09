@@ -6,7 +6,7 @@ from src import db
 from src.agent import answer_with_agent, build_agent
 from src.chat import Config, SQLReply
 from src.cli import parse_args
-from src.context import inspect_database, load_docs, render_outline
+from src.context import Table, find_table, inspect_database, load_docs, render_outline
 
 
 @pytest.fixture(scope="module")
@@ -106,3 +106,12 @@ def test_agent_declines_a_message_that_is_not_a_question(schema):
     turn = answer_with_agent(agent, "asdkj qwpeoi", engine=engine, cfg=Config(), call=call)
     assert turn.declined and not turn.ok and turn.sql == "" and turn.rows == ()
     assert "Not a question" in turn.error
+
+
+def test_find_table_matches_plain_qualified_and_quoted_names():
+    a = Table(name="orders", row_count=None, columns=())
+    b = Table(name="orders", row_count=None, schema_name="sales", columns=())
+    assert find_table((b, a), "orders") is a
+    assert find_table((a, b), ' "sales.orders" ') is b
+    assert find_table((a,), "`orders`") is a
+    assert find_table((a,), "missing") is None

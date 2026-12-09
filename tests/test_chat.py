@@ -9,7 +9,17 @@ def test_guard_accepts_one_select_and_with():
     assert guard_sql("```sql\nWITH t AS (SELECT 1) SELECT * FROM t\n```").startswith("WITH")
 
 
-@pytest.mark.parametrize("sql", ["DELETE FROM account", "SELECT 1; DROP TABLE account", "", "PRAGMA table_info(x)"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE FROM account",
+        "SELECT 1; DROP TABLE account",
+        "SELECT 1; SELECT 2",  # a second statement, even a read, is still two statements
+        "",
+        "PRAGMA table_info(x)",
+        "EXPLAIN SELECT 1",  # contains SELECT, but is not one
+    ],
+)
 def test_guard_rejects_writes_and_multiple_statements(sql):
     with pytest.raises(ReplyError):
         guard_sql(sql)
