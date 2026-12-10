@@ -10,13 +10,15 @@ import hashlib
 import re
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy.engine import Engine
 
-from src import db, fireworks
+from src import db, examples, fireworks
 from src.context import Table, render_briefing, schema_key
 from src.fireworks import Message, Usage
 
@@ -36,8 +38,10 @@ using the notes to map the question's words to codes.
 - Dates are stored as text 'YYYY-MM-DD'; use strftime('%Y', col) or string comparisons.
 - Columns marked "numbers stored as TEXT" must be CAST before comparing or doing math.
 - When counting entities reached through joins, use COUNT(DISTINCT ...) to avoid double counting.
-- Select only the columns needed to answer. Use ORDER BY for "top/most/least" questions and LIMIT \
-for "top N".
+- Answer exactly what is asked, nothing more: for "which/who/what X" return only X, not the value you ranked \
+or filtered by; for "how many" return one number; for "list A and B" return A and B, in that order. Never add \
+helper columns such as counts, scores, ids or names that the question did not ask for.
+- Use ORDER BY for "top/most/least" questions and LIMIT for "top N".
 - For follow-up questions, build on the previous query.
 - If the message is not a question about this data (gibberish, a greeting, an unrelated request), \
 reply with "sql" as an empty string and say why in "reasoning". Never repeat the previous query unless asked.
@@ -108,6 +112,10 @@ class Config(BaseModel):
     cache_key: str | None = None  # session affinity for the prompt cache; set per database by make_session
     schema_fingerprint: str | None = None  # answer cache; set by make_session from schema_key
     dialect: str = "sqlite"  # the connected database; set by make_session
+    examples_k: int = 0  # worked examples shown with each question (0 = none); see examples.py
+    examples_path: str = ""  # their corpus, a JSON list in BIRD's format
+    drafts: int = 1  # chat mode: write this many queries and return the result most of them agree on
+    draft_temperature: float = 0.7  # randomness for every draft after the first
 
 
 class Step(BaseModel):
@@ -152,13 +160,16 @@ def answer(
     briefing: str,
     cfg: Config,
     api_key: str,
+    shown: str = "",
+    temperature: float = 0.0,
 ) -> Turn:
     """Answer one question in chat mode (v0.1): one model call, plus one repair on error.
 
+    `shown` is the worked-examples block placed before the question (see examples.py).
     Raises fireworks.FireworksError only if the API is unreachable.
     """
     start = time.perf_counter()
-    messages = build_messages(briefing, history[-cfg.history_turns :], question, cfg.dialect)
+    messages = build_messages(briefing, history[-cfg.history_turns :], shown + question, cfg.dialect)
     usage, llm_s, sql_s, sql, error = Usage(), 0.0, 0.0, "", ""
 
     for attempt in range(1, cfg.max_repairs + 2):
@@ -168,6 +179,7 @@ def answer(
             api_key=api_key,
             response_format=REPLY_FORMAT,
             reasoning_effort=cfg.reasoning_effort,
+            temperature=temperature,
             session_id=cfg.cache_key,
         )
         usage, llm_s = usage + completion.usage, llm_s + completion.latency_s
@@ -199,6 +211,35 @@ def answer(
         question=question, sql=sql, error=error, attempts=cfg.max_repairs + 1,
         usage=usage, llm_s=llm_s, sql_s=sql_s, stop_reason="error", total_s=time.perf_counter() - start,
     )  # fmt: skip
+
+
+def answer_by_vote(question: str, *, cfg: Config, **kwargs) -> Turn:
+    """Write cfg.drafts queries in parallel (the first at temperature 0) and return the result most of them agree on."""
+    start = time.perf_counter()
+    temps = [0.0] + [cfg.draft_temperature] * (cfg.drafts - 1)
+
+    def one(temperature: float) -> Turn:
+        return answer(question, cfg=cfg, temperature=temperature, **kwargs)
+
+    with ThreadPoolExecutor(max_workers=cfg.drafts) as pool:
+        turns = list(pool.map(one, temps))
+    return pick_majority(turns).model_copy(update={
+        "usage": sum((t.usage for t in turns), Usage()), "attempts": sum(t.attempts for t in turns),
+        "llm_s": max(t.llm_s for t in turns), "total_s": time.perf_counter() - start,
+    })
+
+
+def pick_majority(turns: list[Turn]) -> Turn:
+    """The first turn of the largest group with the same result rows; ties go to the earliest draft."""
+    ok = [t for t in turns if t.ok]
+    if not ok:
+        return turns[0]
+
+    def rows_of(turn: Turn) -> frozenset[str]:
+        return frozenset(repr(row) for row in turn.rows)
+
+    votes = Counter(rows_of(turn) for turn in ok)
+    return max(ok, key=lambda turn: (votes[rows_of(turn)], -ok.index(turn)))
 
 
 def declined_turn(
@@ -369,6 +410,7 @@ def make_session(cfg: Config, engine: Engine, tables: tuple[Table, ...], api_key
         raise ValueError("routed mode decides per question, then calls make_session with chat or agent")
     briefing = render_briefing(tables)
     fingerprint = cfg.schema_fingerprint or schema_key(engine)
+    index = examples.load_index(cfg.examples_path) if cfg.examples_k else None
     cfg = cfg.model_copy(update={
         "dialect": db.dialect(engine),
         "cache_key": cfg.cache_key or cache_key(cfg.mode, briefing),
@@ -381,20 +423,27 @@ def make_session(cfg: Config, engine: Engine, tables: tuple[Table, ...], api_key
         )
 
         agent = build_agent(tables, engine, cfg, api_key)
-        inner = lambda question, history: answer_with_agent(agent, question, history=history, engine=engine, cfg=cfg)
+
+        def inner(question: str, history: tuple[Turn, ...], shown: str) -> Turn:
+            return answer_with_agent(agent, question, history=history, engine=engine, cfg=cfg, shown=shown)
     else:
-        inner = lambda question, history: answer(
-            question, history=history, engine=engine, briefing=briefing, cfg=cfg, api_key=api_key
-        )
+        ask_one = answer_by_vote if cfg.drafts > 1 else answer
+
+        def inner(question: str, history: tuple[Turn, ...], shown: str) -> Turn:
+            return ask_one(
+                question, history=history, engine=engine, briefing=briefing, cfg=cfg, api_key=api_key, shown=shown,
+            )
 
     def ask(question: str, history: tuple[Turn, ...]) -> Turn:
-        # Follow-ups depend on earlier rows, so only a question with no history is cacheable.
-        if not history:
+        shown = examples.render(examples.similar(question, index, cfg.examples_k)) if index else ""
+        # Follow-ups depend on earlier rows. Example-conditioned and voted SQL depend on more than the question.
+        cacheable = not history and not shown and cfg.drafts == 1
+        if cacheable:
             hit = lookup_answer(fingerprint, cfg.mode, question)
             if hit is not None:
                 return replay_answer(question, hit.sql, engine, cfg, fingerprint)
-        turn = inner(question, history)
-        if not history and turn.ok and turn.sql:
+        turn = inner(question, history, shown)
+        if cacheable and turn.ok and turn.sql:
             store_answer(fingerprint, cfg.mode, question, turn.sql)
         return turn
 

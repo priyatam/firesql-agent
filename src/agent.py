@@ -101,12 +101,14 @@ Rules:
 - Use only tables and columns that exist. Never invent names.
 - Apply only the conditions the question states. Don't narrow it with a status, type or category \
 it doesn't mention: "loans" means all loans, "standing orders" means all orders.
-- Return only the columns the question asks for; no extra counts or ids.
+- Answer exactly what is asked, nothing more: for "which/who/what X" return only X, not the value you ranked \
+or filtered by; for "how many" return one number; for "list A and B" return A and B, in that order. Never add \
+helper columns such as counts, scores, ids or names that the question did not ask for.
 - SQLite dialect. Double-quote identifiers that are SQL keywords, e.g. the table "order".
 - Filter on exact stored values (codes such as 'POPLATEK TYDNE'), not English words.
 - Dates are text 'YYYY-MM-DD'; use strftime('%Y', col) or string comparisons.
 - When counting entities reached through joins, use COUNT(DISTINCT ...).
-- Select only the columns needed. ORDER BY for top/most/least, LIMIT for top N.
+- ORDER BY for top/most/least, LIMIT for top N.
 - For follow-up questions, build on the previous query. The previous result is shown above the question; \
 when the question refers to it ("those", "the third one", "that year"), use the values it shows.
 
@@ -258,6 +260,7 @@ def answer_with_agent(
     engine: Engine,
     cfg: Config,
     call: Callable[[Agent, str], Any] | None = None,
+    shown: str = "",
 ) -> Turn:
     """Answer one question in agent mode. `call` is injectable so tests never reach the model."""
     start, before = time.perf_counter(), usage_snapshot(agent)
@@ -265,7 +268,7 @@ def answer_with_agent(
     invoke = call or _invoke(limits_for(cfg), bag, cfg)
     sql, error, declined, result = "", None, None, None
     try:
-        result = invoke(agent, followup_prompt(question, history, cfg.history_rows))
+        result = invoke(agent, shown + followup_prompt(question, history, cfg.history_rows))
         if bag["stop"][:1] == ["rows"] and bag["tested_sql"]:
             sql = guard_sql(bag["tested_sql"][-1])
         else:
