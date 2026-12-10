@@ -101,12 +101,14 @@ Rules:
 - Use only tables and columns that exist. Never invent names.
 - Apply only the conditions the question states. Don't narrow it with a status, type or category \
 it doesn't mention: "loans" means all loans, "standing orders" means all orders.
-- Return only the columns the question asks for; no extra counts or ids.
+- Answer exactly what is asked, nothing more: for "which/who/what X" return only X, not the value you ranked \
+or filtered by; for "how many" return one number; for "list A and B" return A and B, in that order. Never add \
+helper columns such as counts, scores, ids or names that the question did not ask for.
 - SQLite dialect. Double-quote identifiers that are SQL keywords, e.g. the table "order".
 - Filter on exact stored values (codes such as 'POPLATEK TYDNE'), not English words.
 - Dates are text 'YYYY-MM-DD'; use strftime('%Y', col) or string comparisons.
 - When counting entities reached through joins, use COUNT(DISTINCT ...).
-- Select only the columns needed. ORDER BY for top/most/least, LIMIT for top N.
+- ORDER BY for top/most/least, LIMIT for top N.
 - For follow-up questions, build on the previous query. The previous result is shown above the question; \
 when the question refers to it ("those", "the third one", "that year"), use the values it shows.
 
@@ -236,18 +238,44 @@ def usage_snapshot(agent: Agent) -> AgentUsage:
     )
 
 
-def followup_prompt(question: str, history: tuple[Turn, ...], max_rows: int) -> str:
-    """The question, preceded by the previous answer's rows, so a follow-up can refer to results ("the third one").
+def earlier_sql(history: tuple[Turn, ...]) -> str:
+    """Successful earlier questions and the SQL that answered them, oldest first. Failed turns are left out."""
+    turns = [turn for turn in history if turn.ok and turn.sql.strip()]
+    if not turns:
+        return ""
+    lines = [f"Question: {turn.question}\nSQL: {turn.sql}" for turn in turns]
+    return "Earlier questions and SQL:\n" + "\n\n".join(lines)
 
-    The agent already remembers earlier questions and its SQL; only the rows this module ran are new to it.
-    """
+
+def previous_result(history: tuple[Turn, ...], max_rows: int) -> str:
+    """Rows of the last answer, so a follow-up can refer to them ("the third one"). Empty when they would not help."""
     last = history[-1] if history else None
     if max_rows <= 0 or last is None or not last.ok:
-        return question
+        return ""
     shown = last.rows[:max_rows]
     more = f" (first {len(shown)} of {len(last.rows)} rows)" if len(last.rows) > len(shown) else ""
     table = "\n".join([" | ".join(last.columns), *(" | ".join(map(str, r)) for r in shown)])
-    return f"Result of the previous query{more}:\n{table}\n\nQuestion: {question}"
+    return f"Result of the previous query{more}:\n{table}"
+
+
+def followup_prompt(question: str, history: tuple[Turn, ...], max_rows: int, *, remembered: bool) -> str:
+    """The question, plus the context this session does not already have.
+
+    `remembered` is true when this Strands agent already ran the earlier turns: only the previous
+    result's rows are added. Routed mode opens a new agent per turn, so `remembered` is false and
+    the earlier questions and SQL are replayed from `history` first. Chat replays that SQL in its own messages.
+    """
+    parts = []
+    if not remembered:
+        sql = earlier_sql(history)
+        if sql:
+            parts.append(sql)
+    rows = previous_result(history, max_rows)
+    if rows:
+        parts.append(rows)
+    if not parts:
+        return question
+    return "\n\n".join(parts) + f"\n\nQuestion: {question}"
 
 
 def answer_with_agent(
@@ -258,6 +286,7 @@ def answer_with_agent(
     engine: Engine,
     cfg: Config,
     call: Callable[[Agent, str], Any] | None = None,
+    shown: str = "",
 ) -> Turn:
     """Answer one question in agent mode. `call` is injectable so tests never reach the model."""
     start, before = time.perf_counter(), usage_snapshot(agent)
@@ -265,7 +294,9 @@ def answer_with_agent(
     invoke = call or _invoke(limits_for(cfg), bag, cfg)
     sql, error, declined, result = "", None, None, None
     try:
-        result = invoke(agent, followup_prompt(question, history, cfg.history_rows))
+        result = invoke(agent, shown + followup_prompt(
+            question, history, cfg.history_rows, remembered=bool(agent.messages),
+        ))
         if bag["stop"][:1] == ["rows"] and bag["tested_sql"]:
             sql = guard_sql(bag["tested_sql"][-1])
         else:

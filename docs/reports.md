@@ -73,6 +73,52 @@ Per-question records for every mode are in `eval/report_golden.json`. Chat mode 
 
 Column mismatches are 12 of chat's 27 misses and 9 of the agent's 21, and the strict BIRD metric counts them as wrong. The agent's rule against unasked columns shows: 2 extra-column misses against chat's 7.
 
+## BIRD dev set (human-labelled)
+
+BIRD's own dev questions, with gold SQL written by people, run with `--dataset` (see `src/bird.py` and [evals.md](evals.md)). Graded with BIRD's own metric: the same set of rows, ignoring order and duplicates, with no cap on the answer's rows. Model `glm-5p3-flash`.
+
+**First run (2026-12-09), before any BIRD-specific change.** `bird-100` is the first 100 questions on `financial`, the golden set's database; `bird-1000` is a fixed sample across BIRD's 11 dev databases (999 scored; one gold query takes over 60s). *Lenient* also counts answers with extra columns. $0.92.
+
+| | Baseline | Chat | Agent |
+|---|---|---|---|
+| Golden set, same database (model-written, for comparison) | 4% | 86% | 90% |
+| **bird-100** | 4% | 50% | **55%** |
+| bird-100, lenient | 4% | 59% | 63% |
+| bird-100 with BIRD's hints | n/a | 56% | 58% |
+| **bird-1000 (11 databases)** | 8% | 48% | **51%** |
+| bird-1000, lenient | 8% | 56% | 55% |
+| bird-1000 P50 / P95 | 1.28s / 2.33s | 0.79s / 1.83s | 1.46s / 3.90s |
+| bird-1000 cost per query | $0.00011 | $0.00028 | $0.00043 |
+
+The golden set overstates accuracy by about 35 points on the same database, because a model wrote its questions from the CLI's own briefing and kept only questions its SQL agreed on. About 10 points of the gap is answer shape; BIRD's hints add only 2–6.
+
+## Raising accuracy on BIRD (2026-12-10)
+
+The plan and reasoning are in [evals.md](evals.md#plan-raise-accuracy-before-fine-tuning). Each change was tried on `bird-dev` (300 questions) and the result kept only if it helped; the chosen setup was then scored once on `bird-holdout` (735 questions never used while iterating). $3.01 for every BIRD run below.
+
+**On `bird-dev`** (correct of 300):
+
+| Step | Chat | Agent | Kept |
+|---|---|---|---|
+| Starting point | 143 (48%) | 153 (51%) | |
+| 1. Answer only what was asked (prompt rule) | **174 (58%)** | 166 (55%) | yes |
+| 2. + 4 worked examples from BIRD's training set (other databases) | 178 (59%) | **182 (61%)** | yes |
+| 3. + 5 drafts, keep the majority result | 178 (59%), 4× cost | | no |
+| 5. Full briefing for schemas up to 64k characters | | `card_games` 11 → 11, `european_football_2` 14 → 14 | no |
+| Worked examples from the same database instead | **188 (63%)** | | yes |
+
+**Stronger models on `bird-100`** (chat, worked examples): `kimi-k3` 66 against 62 for `glm-5p3-flash`, at 21× the cost; `deepseek-v4p1-flash` 68 against 68 (same-database examples), at 2× the cost and a 9.5s P95.
+
+**On `bird-holdout`** (735 questions, scored once):
+
+| Setup | Chat | Agent | Chat P50 / P95 | Cost per query, chat / agent |
+|---|---|---|---|---|
+| Before | 361 (49%) | 380 (52%) | 0.79s / 1.83s | $0.00029 / $0.00044 |
+| Shape rule + examples from other databases | 427 (58%) | **449 (61%)** | 0.77s / 1.68s | $0.00036 / $0.00051 |
+| Shape rule + examples from the same database | **453 (62%)** | 448 (61%) | 0.79s / 1.65s | $0.00033 / $0.00051 |
+
+**Our own sets with the shape rule** (no examples, as the CLI runs): golden chat 86% → 90%, agent 90% → 90%; follow-up chat 96% → 100%, agent 100%; dev chat 10/10, agent 9/10. No regressions.
+
 ## How it was run
 
 Latest run on 2026-11-25 with `glm-5p3-flash` on Fireworks serverless, on the v0.3 code; the whole rerun of all three sets cost about $0.16. Baseline and chat ran 8 questions in parallel and the agent 4, because at 8 the agent's extra requests hit throttling bursts (P95 44.6s; 2–5s when rerun one at a time).

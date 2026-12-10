@@ -47,3 +47,6 @@ data/financial.sqlite
 
 # Local documents, never committed
 email.pdf
+
+# BIRD dev databases for --dataset bird-100|bird-1000 (download with: uv run python -m src.bird)
+eval/bird/
