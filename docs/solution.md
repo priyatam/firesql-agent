@@ -137,6 +137,15 @@ BIRD is a text-to-SQL benchmark: 12,751 question/SQL pairs over 95 real database
 
 **Metrics.** Execution accuracy checks whether the predicted query returns the same rows as the gold query, which is the metric I use. The Valid Efficiency Score adds credit for correct queries that also run fast.
 
+**What it showed about this system.** I ran BIRD's own dev questions, written by people, through both modes (`--dataset`, see [evals.md](evals.md)):
+
+1. **The model-written golden set flattered us.** On the same `financial` database, BIRD's questions scored 50% (chat) and 55% (agent), against 86% and 90% on the golden set. A model wrote the golden questions from the CLI's own briefing, so it never asked the ambiguous, oddly worded questions people do.
+2. **Grounding carries over to new databases.** Across BIRD's 11 dev databases, which the system was never tuned on, the modes scored 48% and 51%, against 8% for the naive prompt, in line with the paper's lesson that knowledge of the data matters most.
+3. **Cheap fixes moved it 9–13 points.** A rule to return exactly the columns asked for, and four solved example questions in each prompt, took the held-out score from 49% to 62% for chat and from 52% to 61% for the agent, at $0.0003–0.0005 a query. Examples from the same database helped most.
+4. **Bigger models and voting didn't.** A model 21× the price gained 4 points; five drafts with a majority vote gained none. The remaining errors are systematic, which is what fine-tuning (Appendix A) and analyst-verified examples address.
+
+Full numbers are in [reports.md](reports.md#bird-dev-set-human-labelled).
+
 ## Appendix C: Why add the Decider model
 
 **The problem.** Sending every question down the same path either overpays or underperforms. On easy questions, chat and agent are equally accurate (93%), so the agent's extra cost and time buy nothing. On hard questions, the agent is clearly better, and a stronger model may be worth its price.
