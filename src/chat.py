@@ -99,7 +99,7 @@ class ReplyError(ValueError):
 class Config(BaseModel):
     model_config = ConfigDict(frozen=True)
     model: str = DEFAULT_MODEL
-    mode: Literal["chat", "agent", "routed", "web"] = "chat"  # v0.1, v0.2, per-question routing, or web (set by routing)
+    mode: Literal["chat", "agent", "routed", "web"] = "chat"  # v0.1, v0.2, v0.3 per-question routing, or web (set by routing)
     reasoning_effort: str | None = "low"
     max_repairs: int = 1
     history_turns: int = 3
@@ -325,7 +325,7 @@ def _strip_code_fences(text: str) -> str:
 #
 #   chat    v0.1: one model call with the full briefing, plus one repair on error
 #   agent   v0.2: a Strands agent that explores the schema with tools, then answers
-#   routed        System One scores the question, then this opens chat or agent
+#   routed  v0.3: System One scores the question, then this opens chat or agent
 #                 (a question scored `web` skips this and goes to web.answer)
 #
 # agent.py imports this module, so it is imported inside the functions (and Strands loads only in agent mode).

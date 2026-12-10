@@ -1,11 +1,11 @@
-"""Evaluate every mode on the same questions. Run with: uv run python -m src.eval [--set dev|golden|followup|all]
+"""Evaluate every mode on the same questions. Run with: uv run python -m src.eval.run [--set dev|golden|followup|all]
 
 Modes compared:
   baseline       a naive one-line prompt "Convert this question to SQL: {question}"; no schema, no repair
   chat    v0.1: full briefing, one model call, one repair on error
   agent          v0.2: Strands agent with schema tools; follow-ups see the previous result's rows
   agent-no-rows  agent mode without the previous result's rows (follow-up comparison)
-  routed         System One scores each question, then chat or agent for that question
+  routed         v0.3: System One scores each question, then chat or agent for that question
 
 The followup set is multi-turn: each conversation runs in one session, with the model's own earlier
 turns as history (as in the CLI), and every turn is scored. Routed mode opens a new session per turn
@@ -15,7 +15,7 @@ The baseline has no history, so it skips it.
 A prediction is correct when its rows match the gold query's rows (execution accuracy, as in BIRD).
 Writes eval/report_<set>.json; with the dev set, also eval/dev_answers.json.
 
---dataset bird-100|bird-1000 runs BIRD's human-labelled dev questions instead (see src/eval/bird.py), each on its own
+--dataset bird-100|bird-1000 runs BIRD's human-labelled dev questions instead (see bird.py), each on its own
 database with that database's column notes, and writes eval/report_<dataset>.json. Add --evidence to give the
 model BIRD's hint with each question. These runs are graded with BIRD's own metric (bird_match): the same set of
 rows, ignoring order and duplicates, with no cap on the answer's rows.
@@ -56,10 +56,9 @@ from src.decider import (
     RUNE_OUTPUT_USD_PER_MILLION,
     question_config,
 )
+from src.eval import bird
 from src.fireworks import Message
 from src.utils import ROOT
-
-from . import bird
 
 QUESTION_SETS = {"dev": ROOT / "data" / "dev_questions_with_answers.json", "golden": ROOT / "eval" / "golden_questions.json"}
 FOLLOWUP_SET = ROOT / "eval" / "followup_questions.json"

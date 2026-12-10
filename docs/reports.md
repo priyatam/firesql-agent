@@ -18,7 +18,7 @@ Each mode is judged on five dimensions, each with a target for a usable interact
 
 We also track internal numbers with no target: model calls and tool calls per question, prompt-cache hit rate, tokens in and out, and CLI startup time.
 
-## Scorecard (version 0.3, latest run)
+## Scorecard (version 0.2, latest run)
 
 | | Baseline (naive prompt) | Chat | Agent |
 |---|---|---|---|
@@ -35,7 +35,7 @@ We also track internal numbers with no target: model calls and tool calls per qu
 | *Tokens in / out per question* | 44 / 199 | 2,384 / 80 | 6,312 / 134 |
 | *Startup (schema cached)* | n/a | 0.39s | 1.29s |
 
-Accuracy, latency and cost are from the golden set; follow-ups from the follow-up set. All runs are from 2026-11-25 on the v0.3 code, and accuracy matches the v0.2 run (86% and 90%). GPT-5.5 would cost $105–424 a day for the same prompts.
+Accuracy, latency and cost are from the golden set; follow-ups from the follow-up set. All runs are from 2026-11-25 on the final v0.2 code (any database through SQLAlchemy), and accuracy matches the earlier v0.2 run (86% and 90%). GPT-5.5 would cost $105–424 a day for the same prompts.
 
 
 ## Dev questions
@@ -94,7 +94,7 @@ The golden set overstates accuracy by about 35 points on the same database, beca
 
 ## Raising accuracy on BIRD (2026-12-10)
 
-The plan and reasoning are in [evals.md](evals.md#plan-raise-accuracy-before-fine-tuning). Each change was tried on `bird-dev` (300 questions) and the result kept only if it helped; the chosen setup was then scored once on `bird-holdout` (735 questions never used while iterating). $3.01 for every BIRD run below.
+First, every miss was labelled by cause, for free: about 30% were answer shape, many were counting style (BIRD counts rows, our rule counted distinct entities), several BIRD answer keys are wrong, and wrong stored values were rare. It also found two grading gaps (answers cut at 1,000 rows, duplicates counted), so BIRD sets moved to BIRD's own metric. Each change was tried on `bird-dev` (300 questions) and the result kept only if it helped; the chosen setup was then scored once on `bird-holdout` (735 questions never used while iterating). $3.01 for every BIRD run below.
 
 **On `bird-dev`** (correct of 300):
 
@@ -121,12 +121,12 @@ The plan and reasoning are in [evals.md](evals.md#plan-raise-accuracy-before-fin
 
 ## How it was run
 
-Latest run on 2026-11-25 with `glm-5p3-flash` on Fireworks serverless, on the v0.3 code; the whole rerun of all three sets cost about $0.16. Baseline and chat ran 8 questions in parallel and the agent 4, because at 8 the agent's extra requests hit throttling bursts (P95 44.6s; 2–5s when rerun one at a time).
+Latest run on 2026-11-25 with `glm-5p3-flash` on Fireworks serverless, on the v0.2 code; the whole rerun of all three sets cost about $0.16. Baseline and chat ran 8 questions in parallel and the agent 4, because at 8 the agent's extra requests hit throttling bursts (P95 44.6s; 2–5s when rerun one at a time).
 
 ```bash
-uv run python -m src.eval --set golden     # 200 synthetic questions → eval/report_golden.json
-uv run python -m src.eval --set followup   # 15 conversations, 46 turns → eval/report_followup.json
-uv run python -m src.eval --set dev        # 10 given questions → eval/report_dev.json and eval/dev_answers.json
+uv run python -m src.eval.run --set golden     # 200 synthetic questions → eval/report_golden.json
+uv run python -m src.eval.run --set followup   # 15 conversations, 46 turns → eval/report_followup.json
+uv run python -m src.eval.run --set dev        # 10 given questions → eval/report_dev.json and eval/dev_answers.json
 ```
 
 ## History
@@ -137,6 +137,7 @@ uv run python -m src.eval --set dev        # 10 given questions → eval/report_
 | 0.2 | First agent loop: outline + schema tools | 82% | 93% | 2.31s | $8.09 |
 | 0.2 | Agent + previous result's rows in follow-ups | — | 93% (89% without rows) | 1.76s | — |
 | 0.2 | Optimized agent loop: full briefing cached, test once, no unasked filters | **90%** | **100%** | 1.80s | $9.09 |
-| 0.3 | Any SQL database via SQLAlchemy (`--db-url`), rich CLI; rerun of every set (chat / agent). Dev on PostgreSQL: 9/10 in both | 86% / **90%** | 96% / **100%** | 0.98s / 1.85s | $3.64 / $8.56 |
+| 0.2 | Any SQL database via SQLAlchemy (`--db-url`), rich CLI; rerun of every set (chat / agent). Dev on PostgreSQL: 9/10 in both | 86% / **90%** | 96% / **100%** | 0.98s / 1.85s | $3.64 / $8.56 |
+| 0.3 | BIRD benchmark (`--dataset`); answer-shape rule and worked examples (BIRD held-out: chat 49% → 62%, agent 52% → 61%); five more agent tools, an answer cache and per-question budgets; routed mode (System One) with a web route, not measured yet. Golden and follow-ups rerun with the shape rule | 90% / 90% | 100% / 100% | — | — |
 
 Chat was scored on the golden and follow-up sets after they were built in 0.2. Follow-up scores use the corrected grader, where an `ORDER BY` inside a subquery no longer makes row order count.

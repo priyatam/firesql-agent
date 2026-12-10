@@ -1,7 +1,7 @@
 """BIRD benchmark data: downloads BIRD's dev split and picks the bird-100 or bird-1000 question set from it.
 
 This module owns the BIRD files under eval/bird/ (ignored by git): the download, the database and column-note
-paths, and which questions each set holds. The eval package runs and scores them (--dataset). Unlike the model-written
+paths, and which questions each set holds. run.py scores them (--dataset). Unlike the model-written
 golden set, BIRD's gold SQL was written by people.
 
   bird-100   the first 100 questions on financial, the database the CLI ships with

@@ -38,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from src import db, fireworks
 from src.chat import ReplyError, SQLReply, guard_sql
 from src.context import build_briefing
-from src.eval import PRICES, Question, rows_match
+from src.eval.run import PRICES, Question, rows_match
 from src.fireworks import Message, Usage
 from src.utils import ROOT
 

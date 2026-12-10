@@ -1,5 +1,5 @@
-from src.eval import extract_sql, rows_match
 from src.eval.golden import DraftQuestion, dedupe, sql_tier, unique_names
+from src.eval.run import extract_sql, rows_match
 
 
 def test_rows_match_ignores_names_order_and_float_noise():
@@ -63,7 +63,7 @@ def test_verify_keeps_a_question_only_when_two_samples_agree(monkeypatch):
 def test_followup_set_gold_queries_run_and_return_rows():
 
     from src import db
-    from src.eval import gold_rows, load_conversations
+    from src.eval.run import gold_rows, load_conversations
 
     conversations = load_conversations()
     assert len(conversations) >= 15 and all(len(c.turns) >= 3 for c in conversations)
@@ -72,7 +72,7 @@ def test_followup_set_gold_queries_run_and_return_rows():
 
 
 def test_summary_scores_turns_and_whole_conversations():
-    from src.eval import Record, summarize
+    from src.eval.run import Record, summarize
 
     def rec(qid, turn, correct):
         return Record(mode="agent", id=qid, tier=3, turn=turn, sql="", columns=[], answer="", error=None, correct=correct,
@@ -84,7 +84,7 @@ def test_summary_scores_turns_and_whole_conversations():
 
 
 def test_only_a_top_level_order_by_makes_order_matter():
-    from src.eval import sorts_result
+    from src.eval.run import sorts_result
 
     assert sorts_result("SELECT a FROM t ORDER BY a DESC LIMIT 5")
     assert not sorts_result("SELECT a FROM t WHERE id IN (SELECT id FROM u ORDER BY n DESC LIMIT 5)")

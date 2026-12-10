@@ -18,7 +18,7 @@ Follow the agent-mode design decisions in `docs/solution.md`.
 
 ## Workflow
 
-1. Run `uv run cli --chat` or `uv run cli --agent` and `uv run python -m src.eval --set dev|golden`. Each version is a mode.
+1. Run `uv run cli --chat` or `uv run cli --agent` and `uv run python -m src.eval.run --set dev|golden`. Each version is a mode.
 2. Before claiming a change helps, run the eval and compare accuracy, P50/P95 latency and cost with the previous version.
 3. After a change, update the matching docs: results in `docs/reports.md` under the version heading, reasoning in `docs/tradeoffs.md`, and design in `docs/solution.md`.
 4. Run `uv run pytest` before calling work done. Tests never reach the model; inject it.

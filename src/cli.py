@@ -122,7 +122,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument("--agent", dest="mode", action="store_const", const="agent",
                       help="agent mode (v0.2): a Strands agent that tests its SQL before answering")
     mode.add_argument("--routed", dest="mode", action="store_const", const="routed",
-                      help="routed mode: score the question with System One, then chat or agent")
+                      help="routed mode (v0.3): score the question with System One, then chat, agent or a web answer")
     parser.set_defaults(mode=os.environ.get("FIREWORKS_MODE", "chat"))
     parser.add_argument("--db-url", default=os.environ.get("DATABASE_URL", db.DEFAULT_URL),
                         help="SQLAlchemy URL of the database, e.g. "

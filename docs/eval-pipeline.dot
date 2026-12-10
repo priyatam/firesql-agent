@@ -1,0 +1,54 @@
+// Render: dot -Tpng -Gdpi=200 docs/eval-pipeline.dot -o docs/eval-pipeline.png
+// Every box is pinned (pos, in inches; layout=neato) so each arrow is a straight line. Invisible points mark arrow ends and corners.
+digraph eval_pipeline {
+  graph [layout=neato, splines=line, outputorder=nodesfirst, pad=0.3, fontname="Helvetica", fontsize=14,
+         labelloc=t, labeljust=l,
+         label=<<b>FireSQL eval pipeline</b>    <font point-size="11" color="#5b6b7f">solid = every run · dashed = optional or future · purple = Fireworks</font>>];
+  node  [style="rounded,filled", fontname="Helvetica", fontsize=12, penwidth=1.3, fixedsize=true];
+  edge  [color="#5b6b7f", penwidth=1.3, arrowsize=0.7, dir=both];
+
+  future [pos="2.90,0.60!", width=5.70, height=1.20, shape=box, style="rounded,filled,dashed", fillcolor="#fbf4fb", color="#7a4fb3", penwidth=1.4, label=""];
+  cap_future [pos="0.80,1.05!", width=1.3, height=0.3, shape=plaintext, style="", label=<<font point-size="10" color="#7a4fb3">future: fine-tuning</font>>];
+  golden_gen [pos="1.30,6.00!", width=2.3, height=0.7, shape=box, fillcolor="#ffffff", color="#5b6b7f", label=<<b>golden.py</b><br/><font point-size="10">questions first, then SQL;<br/>kept when samples agree</font>>];
+  fw [pos="4.40,6.00!", width=2.3, height=0.7, shape=box, fillcolor="#f3e8ff", color="#7a4fb3", label=<<b>Fireworks</b><br/><font point-size="10">model under test (--model)</font>>];
+  ours [pos="1.30,4.40!", width=2.3, height=0.7, shape=box, fillcolor="#e8f1ff", color="#3b6fb6", label=<<b>our sets</b><br/><font point-size="10">dev 10 · golden 200 · follow-up 46</font>>];
+  bird [pos="1.30,3.20!", width=2.3, height=0.7, shape=box, fillcolor="#e8f1ff", color="#3b6fb6", label=<<b>BIRD sets  (bird.py)</b><br/><font point-size="10">bird-100 · 1000 · dev · holdout</font>>];
+  examples [pos="1.30,2.00!", width=2.3, height=0.7, shape=box, style="rounded,filled,dashed", fillcolor="#ffffff", color="#5b6b7f", label=<<b>worked examples</b><br/><font point-size="10">examples.py · BIRD train or dev</font>>];
+  harness [pos="4.40,3.20!", width=2.4, height=3.0, shape=box, fillcolor="#e6f6f3", color="#2a8c7f", label=<<b>src/eval/run.py</b><br/><font point-size="10">each question × mode<br/>baseline · chat · agent<br/>agent-no-rows · routed<br/><br/>same make_session as the CLI<br/>8 workers (agent 4)</font>>];
+  db [pos="7.40,3.20!", width=2.3, height=0.75, shape=cylinder, fillcolor="#f4faf4", color="#6a9f6a", label=<<b>question's database</b><br/><font point-size="10">predicted and gold SQL, read-only</font>>];
+  grade [pos="7.40,4.40!", width=2.3, height=0.7, shape=box, fillcolor="#fff6e5", color="#c48a1c", label=<<b>grade</b><br/><font point-size="10">rows match (BIRD: as a set)</font>>];
+  measure [pos="7.40,2.00!", width=2.3, height=0.7, shape=box, fillcolor="#fff6e5", color="#c48a1c", label=<<b>measure</b><br/><font point-size="10">P50 / P95 · tokens · cost per query</font>>];
+  report [pos="10.30,3.20!", width=2.4, height=3.0, shape=box, fillcolor="#ffffff", color="#5b6b7f", label=<<b>eval/report_&lt;set&gt;.json</b><br/><font point-size="10">per question and mode:<br/>SQL, correct, error, tokens,<br/>cost, timings, stop reason<br/><br/>--tag keeps an experiment</font>>];
+  reportsmd [pos="10.30,0.50!", width=2.3, height=0.7, shape=box, fillcolor="#ffffff", color="#5b6b7f", label=<<b>docs/reports.md</b><br/><font point-size="10">written summary per version</font>>];
+  train [pos="1.30,0.45!", width=2.3, height=0.7, shape=box, style="rounded,filled,dashed", fillcolor="#ffffff", color="#7a4fb3", label=<<b>training pairs</b><br/><font point-size="10">BIRD train · verified sets</font>>];
+  lora [pos="4.40,0.45!", width=2.3, height=0.7, shape=box, style="rounded,filled,dashed", fillcolor="#ffffff", color="#7a4fb3", label=<<b>LoRA fine-tune</b><br/><font point-size="10">reward = the same grader</font>>];
+  cap_rescore [pos="8.80,5.62!", width=2.4, height=0.3, shape=plaintext, style="", label=<<font point-size="10" color="#5b6b7f">--rescore: re-grade saved SQL, free</font>>];
+  cap_model [pos="5.15,1.42!", width=1.3, height=0.3, shape=plaintext, style="", label=<<font point-size="10" color="#7a4fb3">--model &lt;tuned id&gt;</font>>];
+  h_a [pos="3.20,4.40!", shape=point, width=0.01, style=invis];
+  h_b [pos="3.20,3.20!", shape=point, width=0.01, style=invis];
+  h_c [pos="3.20,2.00!", shape=point, width=0.01, style=invis];
+  h_out_b [pos="5.60,3.20!", shape=point, width=0.01, style=invis];
+  h_out_c [pos="5.60,2.00!", shape=point, width=0.01, style=invis];
+  r_a [pos="9.10,4.40!", shape=point, width=0.01, style=invis];
+  r_c [pos="9.10,2.00!", shape=point, width=0.01, style=invis];
+  rs1 [pos="10.30,5.45!", shape=point, width=0.01, style=invis];
+  rs2 [pos="7.40,5.45!", shape=point, width=0.01, style=invis];
+
+  golden_gen -> ours [dir=forward];
+  golden_gen -> fw [color="#7a4fb3", penwidth=1.6];
+  fw -> harness [color="#7a4fb3", penwidth=1.6];
+  ours -> h_a [dir=forward];
+  bird -> h_b [dir=forward];
+  examples -> h_c [dir=forward, style=dashed];
+  h_out_b -> db [dir=forward];
+  db -> grade [dir=forward];
+  h_out_c -> measure [dir=forward];
+  grade -> r_a [dir=forward];
+  measure -> r_c [dir=forward];
+  report -> reportsmd [dir=forward];
+  report -> rs1 [dir=none, style=dashed];
+  rs1 -> rs2 [dir=none, style=dashed];
+  rs2 -> grade [dir=forward, style=dashed];
+  train -> lora [dir=forward, style=dashed, color="#7a4fb3"];
+  lora -> harness [dir=forward, style=dashed, color="#7a4fb3"];
+}

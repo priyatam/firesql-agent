@@ -276,7 +276,7 @@ def test_chat_does_not_repair_after_the_token_budget(monkeypatch):
 
 
 def test_eval_report_keeps_the_stop_reason_and_the_trace():
-    from src.eval import summarize, to_record
+    from src.eval.run import summarize, to_record
 
     step = Step(tool="run_sql", arguments=(("sql", "SELECT 1"),), rows=1, milliseconds=4.5)
     turn = Turn(question="q", sql="SELECT 1", columns=("n",), rows=((1,),), stop_reason="rows", trace=(step,))

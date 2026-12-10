@@ -212,7 +212,7 @@ def test_question_config_copies_the_route_and_leaves_other_modes(monkeypatch):
 
 def test_routed_is_a_mode_and_make_session_rejects_it():
     from src.cli import parse_args
-    from src.eval import MODE_SETTINGS, PRICES, cost
+    from src.eval.run import MODE_SETTINGS, PRICES, cost
 
     assert "routed" in MODES
     assert parse_args(["--routed"]).mode == "routed"
@@ -253,8 +253,14 @@ def test_open_question_builds_a_session_only_after_the_score(monkeypatch):
 
 
 def test_eval_routed_decides_before_each_session(monkeypatch):
-    import src.eval as ev
-    from src.eval import Conversation, FollowupTurn, Question, run_conversation, run_one
+    import src.eval.run as ev
+    from src.eval.run import (
+        Conversation,
+        FollowupTurn,
+        Question,
+        run_conversation,
+        run_one,
+    )
 
     order = []
 
@@ -330,8 +336,15 @@ def test_web_route_opens_no_session_and_make_session_rejects_web(monkeypatch):
 
 
 def test_eval_scores_a_web_route_as_wrong_without_a_session(monkeypatch):
-    import src.eval as ev
-    from src.eval import WEB_MISROUTE, Conversation, FollowupTurn, Question, run_conversation, run_one
+    import src.eval.run as ev
+    from src.eval.run import (
+        WEB_MISROUTE,
+        Conversation,
+        FollowupTurn,
+        Question,
+        run_conversation,
+        run_one,
+    )
 
     def fake_decide(question, api_key):
         return Route(difficulty="web", mode="web", model=CHAT_MODEL, confidence=0.6, usage=Usage())

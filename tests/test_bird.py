@@ -3,9 +3,9 @@ import json
 import pytest
 
 from src import db
-from src import eval as ev
 from src.chat import Config, Turn
 from src.eval import bird
+from src.eval import run as ev
 
 
 def item(qid: int, db_id: str, difficulty: str = "simple", evidence: str = "") -> bird.BirdItem:

@@ -6,33 +6,58 @@ An accurate, low-latency, low-cost text-to-SQL CLI built on open models served b
 
 ## How it works
 
-![firetext2sql architecture: CLI, chat mode (chat.py) and agent mode (agent.py), SQL guard, Fireworks, read-only SQL database](architecture.png)
+![FireSQL architecture: CLI, the decider for routed mode, the chat, agent and web answer paths, SQL guard, Fireworks, read-only SQL database](architecture.png)
 
-Each version is a mode of the same CLI: `uv run cli --chat`, `uv run cli --agent`, or `uv run cli --routed`. All three share the CLI, the briefing from `context.py`, the SQL guard, the read-only database and the Fireworks model. Every answer shows its own timings and token counts. The diagram source is [architecture.dot](architecture.dot); re-render with `dot -Tpng -Gdpi=200 docs/architecture.dot -o docs/architecture.png`.
+Each version is a mode of the same CLI: `uv run cli --chat` (v0.1), `uv run cli --agent` (v0.2), or `uv run cli --routed` (v0.3). v0.3 also brought the BIRD benchmark, five more agent tools, an answer cache and per-question budgets. All three share the CLI, the briefing from `context.py`, the SQL guard, the read-only database and the Fireworks model. Every answer shows its own timings and token counts. The diagram source is [architecture.dot](architecture.dot); re-render with `dot -Tpng -Gdpi=200 docs/architecture.dot -o docs/architecture.png`.
 
 ### Chat mode (v0.1)
 
-At startup, `context.py` builds a full briefing of every table and column, the column notes, and the real values of coded columns, so the model writes `'POPLATEK TYDNE'` rather than inventing `'weekly'`. For each question, `chat.py` sends that cached briefing, the last 3 turns and the question in one Fireworks call. It gets back `{reasoning, sql}`, checks that the SQL is a single read-only `SELECT`, runs it with a 15s limit, and retries once with the error if it fails. **Results:** 86% on 200 golden questions and 10/10 on dev, against 4% for a naive baseline prompt, at a 0.98s P50 and about $3.60 a day at 30,000 queries. This is the default mode. Details are in [reports.md](reports.md#scorecard-version-02).
+**Why and how.** Most questions need one well-grounded model call, not a loop, and one call is the fastest and cheapest path. At startup, `context.py` builds a full briefing of every table and column, the column notes, and the real values of coded columns, so the model writes `'POPLATEK TYDNE'` rather than inventing `'weekly'`. For each question, `chat.py` sends that cached briefing, the last 3 turns and the question in one Fireworks call and gets back `{reasoning, sql}`. It checks that the SQL is a single read-only `SELECT`, runs it with a 15s limit, and retries once with the error if it fails. This is the default mode.
+
+**Performance.** 86% on 200 golden questions, 10/10 on dev and 44/46 follow-up turns, against 4% for a naive baseline prompt, at a 0.98s P50 (1.52s P95) and about $3.64 a day at 30,000 queries, with 97% of input tokens served from the prompt cache. v0.3's answer-shape rule raised it to 90% on golden and 46/46 follow-up turns, and on BIRD's human-written held-out questions it scores 62% with worked examples. Details are in [reports.md](reports.md#scorecard-version-02-latest-run).
 
 ### Agent mode (v0.2)
 
-`agent.py` runs a [Strands Agents](https://strandsagents.com) ([GitHub](https://github.com/strands-agents/harness-sdk)) agent on the same Fireworks model. Its cached prompt holds the full briefing while the schema fits (under 40k characters), and a compact outline otherwise. For each question it writes the query, tests it once with `run_sql`, and calls `describe_table` or `sample_values` only when something it needs isn't shown. A rule stops it adding conditions or columns the question didn't ask for. It then answers with `{reasoning, sql}`, which `agent.py` guards and runs itself. Each question gets at most 8 model calls, and the agent keeps the conversation until `:reset`. A follow-up question also carries the previous result's rows (up to 10), so "the third one" or "that year" resolves to the value the user saw. **Results:** 90% on the golden set (chat: 86%) and 46/46 follow-up turns (chat: 44/46), at a 1.85s P50 and about $8.60 a day, with about 2 tool calls per question. It is the most accurate mode, and the base for databases too large for one prompt. Details are in [reports.md](reports.md#scorecard-version-02).
+**Why and how.** Chat can't check its own answer, and a schema too large for one prompt has to be explored rather than pasted in. `agent.py` runs a [Strands Agents](https://strandsagents.com) ([GitHub](https://github.com/strands-agents/harness-sdk)) agent on the same Fireworks model. Its cached prompt holds the full briefing while the schema fits (under 40k characters), and a compact outline otherwise. For each question it writes the query, tests it once with `run_sql`, and calls another tool only when something it needs isn't shown; a rule stops it adding conditions or columns the question didn't ask for. It answers with `{reasoning, sql}`, which `agent.py` guards and runs itself. The agent keeps the conversation until `:reset`, and a follow-up also carries the previous result's rows (up to 10), so "the third one" or "that year" resolves to the value the user saw. Each question is capped at 8 model calls, plus token and wall-time budgets.
 
-### Routed mode
+**Performance.** 90% on the golden set (chat: 86%) and 46/46 follow-up turns (chat: 44/46), at a 1.85s P50 (2.77s P95) and about $8.56 a day, with about 2 tool calls per question. On BIRD's held-out questions it scores 61% (v0.3). It is the most accurate mode on our own sets, and the base for databases too large for one prompt. Details are in [reports.md](reports.md#scorecard-version-02-latest-run).
 
-`decider.py` scores each question with Fireworks System One (`accounts/fireworks/models/rune`) before any SQL is written. Rune never writes SQL, and chat completions against it return 400, so the score is a `POST` to `/inference/v1/systemone`. Easy questions go to chat on `glm-5p3-flash`, medium ones to the agent on the same model, and hard ones to the agent on `kimi-k3`. The CLI and the eval call `decide`, copy `mode` and `model` onto `Config`, then `make_session`, once per question. A session opened at startup would ignore that score. If System One raises `FireworksError`, the question goes to chat on `glm-5p3-flash`. Questions scored `web` skip SQL and the agent: `web.py` runs a DuckDuckGo search and answers from the top results with one call on `glm-5p3-flash`, citing its sources. The request, the paths and the router cost are in [decider.md](decider.md). This mode is not measured yet.
+**Agent tools.** All read-only; `run_sql` and `explain_sql` go through the same SQL guard as the final answer. The first four came with v0.2 and the other five with v0.3. The briefing still answers most questions with no tool call.
+
+| Tool | What it does |
+|---|---|
+| `list_tables` | Every table with its row count, columns and joins (the outline) |
+| `describe_table` | One table's column meanings, notes, stored formats and every value of its coded columns |
+| `sample_values` | The most common stored values of one column, with counts |
+| `run_sql` | Runs one `SELECT` and shows the first 20 rows, or the error, so the agent can test its query |
+| `explain_sql` | Shows the query plan and flags a full scan or a huge row estimate before the query runs |
+| `find_columns` | Searches names, notes and coded values for a word that isn't a table or column name |
+| `match_value` | Matches a user's word, such as weekly or Prague, to the codes stored in one column |
+| `similar_examples` | Up to 3 verified question/SQL pairs closest to the question |
+| `ask_user` | Asks one clarifying question when two readings are both reasonable, and ends the turn |
+
+### Routed mode (v0.3)
+
+**Why and how.** One path for every question overpays on easy ones, where chat matches the agent (93%), and underperforms on hard ones; some questions, such as a stock price, aren't about the database at all. So `decider.decide` first asks Fireworks System One (`rune`, on `POST /inference/v1/systemone`) how hard the question is, or whether it needs the web. Rune only scores; it never writes SQL. The score picks a path from the table below: the CLI and the eval copy its `mode` and `model` onto `Config` and call `make_session` for that question, or, for `web`, `web.answer` runs a `ddgs` search and one `glm-5p3-flash` call answers from the top 5 results with citations. If System One fails, the question goes to chat.
+
+**Performance.** Not measured yet. Assuming every score is right, the estimate is about $6.70 a day instead of $8.56 for agent-level accuracy (about 89% against 90%), with about 37% of questions getting chat's 1-second answer. The router itself costs about $0.15 a day for 30,000 questions (Rune 26B-A4B: $0.042 per 1M input tokens, $0.0084 cached, $0 output; about 120 input tokens a question) and adds one System One call to each question's latency. The eval scores a web route as wrong, because every eval question is about the database. A pilot on the analysts' golden set will measure how often the scores are right, and compare accuracy, speed and cost with chat and agent, before it ships.
+
+| Score | Criterion sent to rune | Path | Model |
+|---|---|---|---|
+| easy | one table, a filter, or a count | chat | `glm-5p3-flash` |
+| medium | a join, a grouping, or a follow-up | agent | `glm-5p3-flash` |
+| hard | several joins, ambiguity, or an earlier result | agent | `kimi-k3` |
+| web | not about the database: live or outside facts such as prices, news, or weather | web answer, no SQL | `glm-5p3-flash` |
 
 **Design decisions:**
 
 1. **Grounding beats model size.** Accuracy comes from context: schema, column meanings and real stored values. It sits in the cached prompt while it fits, and the agent fetches it by tool once it doesn't.
-2. **Verify by execution, within a budget.** The agent tests its query before answering. Caps bound the worst case: one repair in chat, 8 model calls in agent mode, 15s per query.
+2. **Verify by execution, within a budget.** The agent tests its query before answering, and stops once it returns rows, the model declines or asks the user, or a budget (model calls, tokens, wall time) runs out. Caps bound the worst case: one repair in chat, 8 model calls in agent mode, 15s per query. Each `Turn` records the stop reason and a per-tool trace, and the eval report copies both.
 3. **The model proposes; code executes.** The model only returns `{reasoning, sql}`. The CLI allows a single read-only `SELECT` and runs it itself. If a message isn't a question about the data, the model returns no query and the CLI says so, rather than re-running the previous one.
 4. **Conversation includes results.** Follow-ups carry the previous result's rows, so "the third one" means what the user saw.
-5. **Fast and cheap by design.** Few model calls (one in chat), a stable prompt prefix that is 96–97% cached, low reasoning effort, and the schema scanned once at startup.
-6. **One interface over every mode.** Chat and agent sit behind `make_session`, shared by the CLI and the eval. Routed mode is not a third loop: it picks chat or agent per question, then calls `make_session` with that `Config`.
+5. **Fast and cheap by design.** Few model calls (one in chat), a stable prompt prefix that is 96–97% cached, low reasoning effort, and the schema scanned once at startup. A repeated question re-runs its cached SQL with no model call; the cache is keyed by question, mode and schema fingerprint, so a schema change invalidates it.
+6. **One interface over every mode.** Chat and agent sit behind `make_session`, shared by the CLI and the eval. Routed mode is not a third loop: it picks chat or agent per question and calls `make_session` with that `Config`, or sends a `web` question to `web.answer`.
 7. **Any SQL database, read-only.** `db.py` connects through SQLAlchemy (`--db-url`). SQLite, PostgreSQL, MySQL and MariaDB sessions are read-only with a query time limit; other dialects get a warning to use a `SELECT`-only user.
-
-**Tools, answer cache, and budgets** (items 1, 5 and 7 in [future.md](future.md)). The briefing still answers most questions with no tool call. The agent can also `find_columns`, `match_value`, `explain_sql`, `similar_examples` and `ask_user`. The loop stops when the tested query returns rows, when the model declines or asks the user, or when a budget runs out: model calls (`max_turns`), tokens (`max_tokens`) and wall time (`max_seconds`), and it will not repeat an identical tool call. The stop reason and a per-step trace (tool, arguments, rows, milliseconds) are on the `Turn`, and the eval report copies both. `make_session` caches a successful SQL by the normalised question, the mode and the schema fingerprint from `schema_key`. A hit skips the model and re-runs that SQL. A schema change uses a new fingerprint, so every old entry is left unread. `similar_examples` returns the closest verified pairs it is given; it does not load or split the golden set.
 
 What I learned getting here, from schema grounding to the agent-loop changes that took the agent from 82% to 90%, is in [findings.md](findings.md).
 
@@ -58,7 +83,7 @@ Everything runs on [Fireworks AI](https://fireworks.ai) serverless inference, th
 
 **Metric: execution accuracy (as in BIRD).** I compare results, not query text. A prediction is correct when its rows match the gold query's rows. Column names are ignored. Row order is ignored unless the gold query sorts its final result (an `ORDER BY` outside any subquery), and even then tied rows may come in any order. Numbers are rounded before comparing. A query that errors counts as wrong.
 
-**Success metrics.** Each target is my bar for a usable interactive product. Scores per mode are in [reports.md](reports.md#scorecard-version-03-latest-run).
+**Success metrics.** Each target is my bar for a usable interactive product. Scores per mode are in [reports.md](reports.md#scorecard-version-02-latest-run).
 
 | Dimension | Metric | Target | Why |
 |---|---|---|---|
@@ -74,9 +99,9 @@ Everything runs on [Fireworks AI](https://fireworks.ai) serverless inference, th
 2. **chat** (v0.1);
 3. **agent** (v0.2);
 4. **agent-no-rows:** agent mode without the previous result's rows, on the follow-up set only.
-5. **routed:** System One scores the question, then chat or agent as in [decider.md](decider.md). Not measured yet.
+5. **routed** (v0.3): System One scores the question, then chat, agent or a web answer, as in [Routed mode](#routed-mode-v03). Not measured yet.
 
-For each mode I report accuracy (overall and per tier), P50/P95 latency, tool calls, and cost per query projected to 30k queries a day. Run it with `uv run python -m src.eval --set dev|golden|followup`; add `--rescore` to re-grade a saved report locally without model calls. Per-question records go to `eval/report_<set>.json`, and the dev answers to `eval/dev_answers.json`.
+For each mode I report accuracy (overall and per tier), P50/P95 latency, tool calls, and cost per query projected to 30k queries a day. Run it with `uv run python -m src.eval.run --set dev|golden|followup`; add `--rescore` to re-grade a saved report locally without model calls. Per-question records go to `eval/report_<set>.json`, which keeps the latest run of each set; `--tag` keeps an experiment as `report_<dataset>-<tag>.json`, as for the model variants `bird-100-kimi` and `bird-100-deepseek`. The dev answers go to `eval/dev_answers.json`. BIRD's human-labelled sets (`--dataset bird-100|bird-1000`) are described in [Appendix B](#appendix-b-the-bird-benchmark) and [evals.md](evals.md).
 
 ## Results
 
@@ -97,18 +122,13 @@ All of this needs testing on real production databases, against an analyst-writt
 
 ## Next steps
 
-In order, each step gated by the eval:
-
-1. **Analyst golden set and review.** Replace the model-written answer key with 100–200 real questions and SQL written by the database owner's analysts, and have them review a sample of the CLI's answers for correctness and query cost. This turns "good enough to ship" into a number. It runs through the same harness and metric as today ([Evaluation](#evaluation)).
-2. **Onboard real databases.** Connect two or three design-partner databases with `--db-url`, draft column notes for their owners to confirm, and run the analyst set on them. This tests the open limitations: large tables, wide schemas and SQL performance on complex questions ([Limitations](#limitations)).
-3. **Measure the Decider.** `routed` mode is implemented ([decider.md](decider.md), [Appendix C](#appendix-c-why-add-the-decider-model)). A pilot on the analysts' golden set is what shows whether the scores are right. This change does not include that paid run.
-4. **Fine-tune for production.** Once the CLI is in real use, it can learn from its own verified answers: the model is trained on questions where the right SQL is known, so it makes fewer of the mistakes it makes today. A tuned model ships only if it beats the current one on the analysts' test set. [Appendix A](#appendix-a-fine-tuning-roadmap) explains how.
+What v0.1–v0.3 delivered, with their scores, and the plan for v0.4 and v0.5 are in [roadmap.md](roadmap.md).
 
 ## Appendix A: Fine-tuning roadmap
 
 **What fine-tuning means here.** Today the model is general-purpose. Everything it knows about a database comes from the briefing the CLI sends with each question. Fine-tuning gives the model extra practice on one database's kind of questions, so it learns their naming, their usual joins and their business terms. It is like training a new analyst on past questions with known answers, rather than handing them the manual every time.
 
-**When it's worth doing.** Not first. Better context took accuracy from 4% to 86–90%, and routing (Appendix C) should cut cost further. Fine-tuning makes sense when the analysts' test set shows the same kinds of mistakes again and again, and better context doesn't fix them. It also makes sense to move to a smaller, faster model that is just as accurate.
+**When it's worth doing.** Not first. Better context took accuracy from 4% to 86–90%, and routing ([Routed mode](#routed-mode-v03)) should cut cost further. Fine-tuning makes sense when the analysts' test set shows the same kinds of mistakes again and again, and better context doesn't fix them. It also makes sense to move to a smaller, faster model that is just as accurate.
 
 **Where the training examples come from.** Each example is a question paired with SQL that is known to be right, because running it returns the correct rows. The first examples come from the same generator that built the 200-question test set. In production, every answer a user accepts or corrects becomes another example, kept separately for each database owner and used only with their consent. The analysts' golden set is never used for training. It stays as the exam, so improvements are measured on questions the model hasn't seen.
 
@@ -147,20 +167,3 @@ BIRD is a text-to-SQL benchmark: 12,751 question/SQL pairs over 95 real database
 4. **Bigger models and voting didn't.** A model 21× the price gained 4 points; five drafts with a majority vote gained none. The remaining errors are systematic, which is what fine-tuning (Appendix A) and analyst-verified examples address.
 
 Full numbers are in [reports.md](reports.md#bird-dev-set-human-labelled).
-
-## Appendix C: Why add the Decider model
-
-**The problem.** Sending every question down the same path either overpays or underperforms. On easy questions, chat and agent are equally accurate (93%), so the agent's extra cost and time buy nothing. On hard questions, the agent is clearly better, and a stronger model may be worth its price.
-
-**The fix.** Before answering, Fireworks System One (`accounts/fireworks/models/rune`) rates each question as easy, medium or hard. Easy questions go to chat on `glm-5p3-flash`, medium ones to the agent on the same model, and hard ones to the agent on `kimi-k3`. It never writes SQL; it only picks the path. Do not run strands-decider locally, and do not upload a Strands Decider checkpoint. Fireworks does not host `StrandsAgents/strands-decider-31B-gemma4-v2-2611`. `accounts/fireworks/models/gemma-4-31b-it` is an on-demand chat model and is not a substitute. Chat completions against rune return 400, so the call is `POST /inference/v1/systemone` from `decider.decide`.
-
-**The business outcome (estimate).**
-- **Lower cost:** about $6.70 a day instead of $8.56 for agent-level accuracy (about 89% against 90%), roughly 20% less. The saving grows with every cohort.
-- **Faster answers:** about 37% of questions get chat's 1-second response.
-- **Better answers where it matters:** extra spend goes only to the hard questions, where errors cost the most trust.
-
-**Router cost.** Published serverless price for Rune 26B-A4B: $0.042 per 1M input tokens, $0.0084 cached, $0 output. About 120 uncached input tokens per question means 30,000 decisions are about $0.15. That is the router only, not the SQL model.
-
-**How it gets proven.** The accuracy numbers above assume the Decider always rates questions correctly. They are not measured. A pilot run on the analysts' golden set measures how often it does, then compares accuracy, speed and cost against chat and agent before it ships.
-
-**How, in one line.** `routed` sits beside chat and agent. Each question calls `decide`, copies the route onto `Config`, then `make_session`. On `FireworksError` it uses chat on `glm-5p3-flash`, so a down score service still answers.

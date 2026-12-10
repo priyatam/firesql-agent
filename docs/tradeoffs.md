@@ -35,13 +35,13 @@ BIRD's own finding backs this choice: missing value and domain knowledge is the 
 
 > **Measured (v0.2):** agent mode adds the exploration-tools option. Its prompt holds a compact outline of 1,281 characters, against 6,847 for the full briefing, and it fetches notes and values with `describe_table` and `sample_values` (3.1 tool calls per question). On this 8-table database it scored 82% against 86% for the full briefing, at twice the cost. Seeing sample values made it add filters the question didn't ask for. While the schema fits in one prompt, the full briefing wins. Tools are the path for schemas that don't fit.
 >
-> **Measured (v0.3):** the CLI now accepts a connection string (`--db-url`) for SQLite, PostgreSQL, MySQL or MariaDB, and builds the same briefing from any of them through SQLAlchemy. On a PostgreSQL copy of the bank, both modes scored 9/10 on the dev set. Column notes for your database come from `--docs-dir` CSVs (one per table, in the BIRD format) or, failing that, the database's own column comments; tables and views in any `--schema` are included.
+> **Measured (v0.2):** the CLI now accepts a connection string (`--db-url`) for SQLite, PostgreSQL, MySQL or MariaDB, and builds the same briefing from any of them through SQLAlchemy. On a PostgreSQL copy of the bank, both modes scored 9/10 on the dev set. Column notes for your database come from `--docs-dir` CSVs (one per table, in the BIRD format) or, failing that, the database's own column comments; tables and views in any `--schema` are included.
 >
 > **Update when:** retrieval is added.
 
 ## 3. What are the trade-offs between different agent architectures for this problem?
 
-**Today:** three modes behind one interface (`make_session`). `chat` (v0.1) is a fixed pipeline with one model call on the happy path: briefing, generate, guard, run, repair once. `agent` (v0.2) is a Strands tool-calling loop: outline, then explore, test with `run_sql`, and answer, capped at 8 model calls. `routed` scores the question with System One (`rune`) and then opens a chat or agent session for that question. Rune never writes SQL. See [decider.md](decider.md).
+**Today:** three modes behind one interface (`make_session`). `chat` (v0.1) is a fixed pipeline with one model call on the happy path: briefing, generate, guard, run, repair once. `agent` (v0.2) is a Strands tool-calling loop: outline, then explore, test with `run_sql`, and answer, capped at 8 model calls. `routed` scores the question with System One (`rune`) and then opens a chat or agent session for that question. Rune never writes SQL. See [Routed mode](solution.md#routed-mode-v03).
 
 | Architecture | Latency | Reliability | Fit |
 |---|---|---|---|
@@ -54,9 +54,9 @@ The pipeline is plain functions with frozen Pydantic models, so each stage can b
 
 > **Measured (v0.2), 200 golden questions:** chat 86%, P50 1.07s, $0.00014 a query. Agent 82%, P50 2.31s, $0.00027 a query. The agent won 6 questions and lost 14. On a schema this small, the loop costs more than it earns. A router that tries chat first and escalates was the next design to measure. `routed` scores first instead, and that run is still outstanding.
 >
-> **Routed (not measured):** the router now scores first, instead of trying chat and escalating. Easy goes to chat on glm-5p3-flash, medium to the agent on the same model, hard to the agent on kimi-k3. A Fireworks error uses chat on glm-5p3-flash. The router is about $0.15 a day at 30,000 questions (about 120 uncached input tokens at $0.042 per 1M, $0 output). That is not included in the SQL costs above. No paid eval was run.
+> **Routed (v0.3, not measured):** the router now scores first, instead of trying chat and escalating. Easy goes to chat on glm-5p3-flash, medium to the agent on the same model, hard to the agent on kimi-k3. A Fireworks error uses chat on glm-5p3-flash. The router is about $0.15 a day at 30,000 questions (about 120 uncached input tokens at $0.042 per 1M, $0 output). That is not included in the SQL costs above. No paid eval was run.
 >
-> **Web route (not measured):** the same System One score now has a fourth choice, `web`, for questions that are not about the database (prices, news, weather). Those skip SQL and the agent: a DuckDuckGo search, then one `glm-5p3-flash` call that answers from the top 5 results. Putting it in the existing score adds no model call to SQL questions. The risks: the instructions changed to mention the web, so difficulty scores may shift; a database question scored `web` gets no SQL (the eval counts it wrong); and search snippets can lag live prices, so the prompt asks for the source and date. Search failures are shown, not hidden.
+> **Web route (v0.3, not measured):** the same System One score now has a fourth choice, `web`, for questions that are not about the database (prices, news, weather). Those skip SQL and the agent: a DuckDuckGo search, then one `glm-5p3-flash` call that answers from the top 5 results. Putting it in the existing score adds no model call to SQL questions. The risks: the instructions changed to mention the web, so difficulty scores may shift; a database question scored `web` gets no SQL (the eval counts it wrong); and search snippets can lag live prices, so the prompt asks for the source and date. Search failures are shown, not hidden.
 >
 > **Update when:** a routed eval is run, or the agent's prompt changes (for example a "no unstated filters" rule).
 
