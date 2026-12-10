@@ -83,3 +83,16 @@ def test_downloaded_bird_100_gold_queries_run():
     items = bird.load("bird-100")
     gold, kept = ev.bird_gold(items, {"financial": bird.db_url("financial")})
     assert len(items) == 100 and len(kept) == len(items) and set(gold) == {f"bird_{i.question_id}" for i in items}
+
+
+def test_dev_and_holdout_never_share_a_question():
+    items = tuple(item(n, ("financial", "card_games", "superhero")[n % 3]) for n in range(3000))
+    dev, holdout = bird.select(items, "bird-dev"), bird.select(items, "bird-holdout")
+    assert len(dev) == 300 and {i.question_id for i in dev}.isdisjoint(i.question_id for i in holdout)
+    assert set(bird.select(items, "bird-100")) <= set(dev)
+
+
+def test_bird_match_compares_sets_of_rows_like_birds_own_metric():
+    assert ev.bird_match([("Fast",), ("Balanced",), ("Fast",)], [("Balanced",), ("Fast",)])
+    assert ev.bird_match([(1.004, "a ")], [(1.0, "a")])
+    assert not ev.bird_match([("Fast",)], [("Balanced",), ("Fast",)])

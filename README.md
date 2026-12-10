@@ -127,6 +127,8 @@ uv run python -m src.eval --set golden --rescore   # re-grade a saved report loc
 uv run python -m src.bird                           # once: download BIRD's dev set into eval/bird/ (about 350 MB)
 uv run python -m src.eval --dataset bird-100       # BIRD's human-labelled financial questions
 uv run python -m src.eval --dataset bird-1000      # 1,000 BIRD questions across 11 databases; add --evidence for BIRD's hints
+uv run python -m src.eval --dataset bird-dev --modes chat --examples 4 --examples-from dev --tag try1   # iterate on bird-dev
+uv run python -m src.eval --dataset bird-holdout --modes chat --examples 4 --examples-from dev           # score once at the end
 ```
 
 Other eval options: `--set all` runs every set, `--limit N` only the first N questions, `--workers N` parallel requests, `--model ID` the model under test, and `--answers-from MODE` picks whose dev answers go to `eval/dev_answers.json`.

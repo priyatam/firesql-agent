@@ -4,11 +4,11 @@
  "run_date": "2026-12-09",
  "summary": {
   "chat": {
-   "correct": 55,
+   "correct": 56,
    "total": 100,
-   "accuracy": 0.55,
+   "accuracy": 0.56,
    "by_tier": {
-    "1": "40/60",
+    "1": "41/60",
     "2": "13/33",
     "3": "2/7"
    },
@@ -26,11 +26,11 @@
    "conversations": ""
   },
   "agent": {
-   "correct": 56,
+   "correct": 58,
    "total": 100,
-   "accuracy": 0.56,
+   "accuracy": 0.58,
    "by_tier": {
-    "1": "40/60",
+    "1": "42/60",
     "2": "15/33",
     "3": "1/7"
    },
@@ -914,7 +914,7 @@
    ],
    "answer": "1000 rows: account_id=1; account_id=2; account_id=3; account_id=4; account_id=5 ...",
    "error": null,
-   "correct": false,
+   "correct": true,
    "attempts": 1,
    "tool_calls": 0,
    "prompt_tokens": 2432,
@@ -2613,7 +2613,7 @@
    ],
    "answer": "1000 rows: account_id=1; account_id=2; account_id=4; account_id=6; account_id=7 ...",
    "error": null,
-   "correct": false,
+   "correct": true,
    "attempts": 2,
    "tool_calls": 2,
    "prompt_tokens": 6236,
@@ -3173,7 +3173,7 @@
    ],
    "answer": "1000 rows: account_id=1; account_id=2; account_id=3; account_id=4; account_id=5 ...",
    "error": null,
-   "correct": false,
+   "correct": true,
    "attempts": 1,
    "tool_calls": 1,
    "prompt_tokens": 3067,

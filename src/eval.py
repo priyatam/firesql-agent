@@ -14,7 +14,8 @@ Writes eval/report_<set>.json; with the dev set, also eval/dev_answers.json.
 
 --dataset bird-100|bird-1000 runs BIRD's human-labelled dev questions instead (see bird.py), each on its own
 database with that database's column notes, and writes eval/report_<dataset>.json. Add --evidence to give the
-model BIRD's hint with each question.
+model BIRD's hint with each question. These runs are graded with BIRD's own metric (bird_match): the same set of
+rows, ignoring order and duplicates, with no cap on the answer's rows.
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ BASELINE_PROMPT = "Convert this question to SQL:\n{question}"
 ORDER_BY = re.compile(r"\border\s+by\b", re.IGNORECASE)
 PARENS = re.compile(r"\([^()]*\)")
 QUERIES_PER_DAY = 30_000
+BIRD_MAX_ROWS = 100_000  # BIRD runs keep every row of the answer, so long answers can be graded
 
 
 class Price(BaseModel):
@@ -74,6 +76,8 @@ class Price(BaseModel):
 PRICES = {  # Fireworks serverless list prices, checked 2026-11-25
     "accounts/fireworks/models/glm-5p3-flash": Price(input=0.15, cached=0.03, output=0.50),
     "accounts/fireworks/models/kimi-k3": Price(input=3.00, cached=0.30, output=15.00),
+    "accounts/fireworks/models/glm-5p3": Price(input=1.40, cached=0.26, output=4.40),  # checked 2026-12-10
+    "accounts/fireworks/models/deepseek-v4p1-flash": Price(input=0.30, cached=0.006, output=1.20),  # checked 2026-12-10
 }
 
 
@@ -164,9 +168,7 @@ def main() -> None:
     load_dotenv(find_dotenv(usecwd=True))
     args = parse_args()
     if args.rescore:
-        if args.dataset:
-            sys.exit("--rescore works with --set only.")
-        return rescore(args.set)
+        return rescore_dataset(args.dataset, args.evidence) if args.dataset else rescore(args.set)
     api_key = os.environ.get("FIREWORKS_API_KEY") or sys.exit("FIREWORKS_API_KEY is not set.")
     if args.dataset:
         return run_dataset(args, api_key)
@@ -223,6 +225,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--dataset", choices=list(bird.DATASETS), default=None,
                    help="BIRD's human-labelled dev questions instead of --set (download: uv run python -m src.bird)")
     p.add_argument("--evidence", action="store_true", help="with --dataset: append BIRD's hint to each question")
+    p.add_argument("--examples", type=int, default=0, help="with --dataset: worked examples per question from BIRD's training set")
+    p.add_argument("--examples-from", choices=["train", "dev", "both"], default="train",
+                   help="with --examples: BIRD's training set (other databases), bird-dev's questions (the same databases; "
+                        "a question never sees itself), or both")
+    p.add_argument("--drafts", type=int, default=1, help="with --dataset: chat writes N queries and keeps the majority result")
+    p.add_argument("--tag", default="", help="with --dataset: suffix for the report file, one per experiment")
     return p.parse_args(argv)
 
 
@@ -237,7 +245,8 @@ def run_dataset(args: argparse.Namespace, api_key: str) -> None:
     modes = args.modes or ["baseline", *MODES]
     records: list[Record] = []
     for mode in modes:
-        cfg = Config(model=args.model, **MODE_SETTINGS[mode])
+        cfg = Config(model=args.model, max_rows=BIRD_MAX_ROWS, examples_k=args.examples, drafts=args.drafts,
+                     examples_path=str(bird.examples_file(args.examples_from)), **MODE_SETTINGS[mode])
         run = lambda dq, m=mode, cf=cfg: run_on(m, dq[1], cf, urls[dq[0]], tables[dq[0]], api_key, gold[dq[1].id])
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             done = list(pool.map(run, questions))
@@ -248,7 +257,7 @@ def run_dataset(args: argparse.Namespace, api_key: str) -> None:
         print(f"{mode:13} {s.correct}/{s.total} ({s.accuracy:.0%})  P50 {s.p50_s:.2f}s  P95 {s.p95_s:.2f}s  "
               f"${s.cost_per_query_usd:.6f}/query  tools {s.avg_tool_calls:.1f}  by tier {s.by_tier}"
               + (f"  by db {by_db}" if len(urls) > 1 else ""))
-    name = args.dataset + ("-evidence" if args.evidence else "")
+    name = args.dataset + ("-evidence" if args.evidence else "") + (f"-{args.tag}" if args.tag else "")
     report = Report(model=args.model, question_set=name, run_date=date.today().isoformat(),
                     summary={m: summarize([r for r in records if r.mode == m], args.model) for m in modes},
                     records=records)
@@ -275,7 +284,42 @@ def run_on(mode: str, q: Question, cfg: Config, url: str, tables: tuple[Table, .
     """One question in a fresh session on the database at url (run_one always uses the bundled database)."""
     engine = db.connect(url)
     turn = run_baseline(q.question, engine, cfg, api_key) if mode == "baseline" else make_session(cfg, engine, tables, api_key)(q.question, ())
-    return to_record(mode, q.id, q.tier, 0, turn, q.gold_sql, gold, cfg.model)
+    record = to_record(mode, q.id, q.tier, 0, turn, q.gold_sql, gold, cfg.model)
+    return record.model_copy(update={"correct": turn.ok and bird_match(turn.rows, gold)})
+
+
+def bird_match(pred, gold) -> bool:
+    """BIRD's own metric: the same set of rows, ignoring order and duplicates (values normalized as in rows_match)."""
+    return {tuple(normalize(v) for v in r) for r in pred} == {tuple(normalize(v) for v in r) for r in gold}
+
+
+def rescore_dataset(name: str, evidence: bool = False) -> None:
+    """Re-run the SQL saved in a BIRD report and grade it with bird_match. Free: no model calls."""
+    path = ROOT / "eval" / f"report_{name}{'-evidence' if evidence else ''}.json"
+    report = Report.model_validate_json(path.read_text())
+    items = {f"bird_{i.question_id}": i for i in bird.load(name)}
+    engines = {d: db.connect(bird.db_url(d)) for d in dict.fromkeys(i.db_id for i in items.values())}
+
+    def regrade_one(r: Record) -> Record:
+        i = items[r.id]
+        if r.error is not None or not r.sql:
+            return r.model_copy(update={"correct": False})
+        try:
+            pred = db.query(engines[i.db_id], guard_sql(r.sql), timeout_s=60, max_rows=BIRD_MAX_ROWS)[1]
+            gold = db.query(engines[i.db_id], i.sql, timeout_s=60, max_rows=BIRD_MAX_ROWS)[1]
+        except (ReplyError, db.QueryError):
+            return r.model_copy(update={"correct": False})
+        return r.model_copy(update={"correct": bird_match(pred, gold)})
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        records = list(pool.map(regrade_one, report.records))
+    changed = sum(a.correct != b.correct for a, b in zip(report.records, records))
+    report = report.model_copy(update={"records": records, "summary": {m: summarize([r for r in records if r.mode == m], report.model)
+                                                                       for m in report.summary}})
+    path.write_text(report.model_dump_json(indent=1))
+    for m, s in report.summary.items():
+        print(f"{m:13} {s.correct}/{s.total} ({s.accuracy:.0%})  by tier {s.by_tier}")
+    print(f"Rescored {path.relative_to(ROOT)}: {changed} records changed")
 
 
 def load_questions(name: str) -> list[Question]:

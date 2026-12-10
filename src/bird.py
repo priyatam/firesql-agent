@@ -6,8 +6,12 @@ golden set, BIRD's gold SQL was written by people.
 
   bird-100   the first 100 questions on financial, the database the CLI ships with
   bird-1000  1,000 questions sampled with a fixed seed from all 11 dev databases; each runs on its own database
+  bird-dev       bird-100 plus 200 of bird-1000's questions on the other databases: the set to iterate on
+  bird-holdout   the rest of bird-1000, never used while iterating: score it once, with the final setup
 
 Download once with: uv run python -m src.bird
+BIRD's training questions (worked examples for --examples, from 69 other databases) come from an 8.9 GB zip, so only
+train.json is fetched from it: uv run --with remotezip python -m src.bird train
 """
 
 from __future__ import annotations
@@ -28,7 +32,10 @@ BIRD_DIR = ROOT / "eval" / "bird"
 DEV_URL = "https://bird-bench.oss-cn-beijing.aliyuncs.com/dev.zip"  # the same bundle setup.sh uses
 DEV_SHA256 = "cdd6d19faeb45a23970b98d3ef6c40a87987c95459c2cf12076897a60cf5a630"
 INNER = "dev_20240627"  # the folder inside dev.zip
-DATASETS = {"bird-100": 100, "bird-1000": 1000}
+TRAIN_URL = "https://bird-bench.oss-cn-beijing.aliyuncs.com/train.zip"
+TRAIN_MEMBER = "train/train.json"  # 0.6 MB inside the 8.9 GB zip
+DATASETS = {"bird-100": 100, "bird-1000": 1000, "bird-dev": 300, "bird-holdout": 700}
+DEV_EXTRA = 200  # bird-dev's questions from bird-1000 on databases other than financial
 HOME_DB = "financial"  # bird-100 uses only this database
 SEED = 0  # bird-1000's sample is the same on every run
 TIERS = {"simple": 1, "moderate": 2, "challenging": 3}
@@ -52,11 +59,18 @@ class BirdItem(BaseModel):
 
 def select(items: tuple[BirdItem, ...], name: str) -> tuple[BirdItem, ...]:
     """The questions in one dataset, in BIRD's order."""
-    size = DATASETS[name]
     if name == "bird-100":
-        return tuple(i for i in items if i.db_id == HOME_DB)[:size]
-    picked = random.Random(SEED).sample(items, min(size, len(items)))
-    return tuple(sorted(picked, key=lambda i: i.question_id))
+        return tuple(i for i in items if i.db_id == HOME_DB)[: DATASETS[name]]
+    sample = tuple(sorted(random.Random(SEED).sample(items, min(DATASETS["bird-1000"], len(items))), key=lambda i: i.question_id))
+    if name == "bird-1000":
+        return sample
+    others = [i for i in sample if i.db_id != HOME_DB]
+    extra = random.Random(SEED + 1).sample(others, min(DEV_EXTRA, len(others)))
+    dev = tuple(sorted((*select(items, "bird-100"), *extra), key=lambda i: i.question_id))
+    if name == "bird-dev":
+        return dev
+    in_dev = {i.question_id for i in dev}
+    return tuple(i for i in sample if i.question_id not in in_dev)
 
 
 def prompt(item: BirdItem, evidence: bool) -> str:
@@ -77,6 +91,18 @@ def db_url(db_id: str, bird_dir: Path = BIRD_DIR) -> str:
 
 def docs_dir(db_id: str, bird_dir: Path = BIRD_DIR) -> Path:
     return bird_dir / "dev_databases" / db_id / "database_description"
+
+
+def examples_file(source: str, bird_dir: Path = BIRD_DIR) -> Path:
+    """The worked-examples corpus: BIRD's training set, bird-dev's questions (written here once), or both."""
+    if source == "train":
+        return bird_dir / "train.json"
+    dev = [i.model_dump(by_alias=True) for i in load("bird-dev", bird_dir)]
+    train = TypeAdapter(list[dict]).validate_json((bird_dir / "train.json").read_bytes()) if source == "both" else []
+    path = bird_dir / f"examples_{source}.json"
+    if not path.is_file():
+        path.write_bytes(TypeAdapter(list[dict]).dump_json(dev + train))
+    return path
 
 
 def to_utf8(path: Path) -> None:
@@ -112,5 +138,17 @@ def download(bird_dir: Path = BIRD_DIR) -> None:
     print(f"BIRD dev set ready in {bird_dir.relative_to(ROOT)}")
 
 
+def download_train(bird_dir: Path = BIRD_DIR) -> None:
+    """Fetch only train.json from BIRD's training zip, using HTTP range requests (remotezip)."""
+    try:
+        from remotezip import RemoteZip
+    except ModuleNotFoundError:
+        raise SystemExit("Run: uv run --with remotezip python -m src.bird train") from None
+    bird_dir.mkdir(parents=True, exist_ok=True)
+    with RemoteZip(TRAIN_URL) as bundle:
+        (bird_dir / "train.json").write_bytes(bundle.read(TRAIN_MEMBER))
+    print(f"BIRD training questions ready in {(bird_dir / 'train.json').relative_to(ROOT)}")
+
+
 if __name__ == "__main__":
-    download(Path(sys.argv[1]) if len(sys.argv) > 1 else BIRD_DIR)
+    download_train() if sys.argv[1:] == ["train"] else download(Path(sys.argv[1]) if len(sys.argv) > 1 else BIRD_DIR)
