@@ -1,4 +1,4 @@
-"""Interactive text-to-SQL CLI. Run with: uv run cli [--chat | --agent] [--db-url URL] [--model ID]
+"""Interactive text-to-SQL CLI. Run with: uv run cli [--chat | --agent | --routed] [--db-url URL] [--model ID]
 
 The only module that touches the terminal. It draws with rich: highlighted SQL, a results table and a stats line.
 """
@@ -15,10 +15,13 @@ from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
+from sqlalchemy.engine import Engine
 
 from src import db
-from src.chat import DEFAULT_MODEL, MODES, Config, Turn, make_session
+from src.chat import DEFAULT_MODEL, MODES, Ask, Config, Turn, make_session
+from src.context import Table as SchemaTable
 from src.context import cache_path, load_tables
+from src.decider import question_config
 from src.fireworks import FireworksError
 from src.utils import DOCS_DIR
 
@@ -58,7 +61,7 @@ def main() -> None:
             tables = load_tables(engine, refresh=True, docs_dir=docs_dir, schemas=schemas)
     else:
         tables = load_tables(engine, docs_dir=docs_dir, schemas=schemas)
-    ask = make_session(cfg, engine, tables, api_key)
+    ask = None if cfg.mode == "routed" else make_session(cfg, engine, tables, api_key)
     console.print(render_banner(cfg, db.dialect(engine), len(tables)))
 
     history: tuple[Turn, ...] = ()
@@ -76,13 +79,15 @@ def main() -> None:
             console.print(HELP)
             continue
         if question == ":reset":
-            history, ask = (), make_session(cfg, engine, tables, api_key)
+            history = ()
+            ask = None if cfg.mode == "routed" else make_session(cfg, engine, tables, api_key)
             console.print("[green]Conversation cleared.[/]")
             continue
 
         try:
-            with console.status("Thinking..." if cfg.mode == "chat" else "Working: writing and testing the query..."):
-                turn = ask(question, history)
+            with console.status("Thinking..." if cfg.mode != "agent" else "Working: writing and testing the query..."):
+                asking, turn_cfg = open_question(cfg, question, ask, engine, tables, api_key)
+                turn = asking(question, history)
         except FireworksError as exc:
             console.print(f"[red]Error talking to Fireworks:[/] {exc}")
             continue
@@ -90,7 +95,7 @@ def main() -> None:
             console.print("\n[yellow]Cancelled.[/]")
             continue
 
-        console.print(render_turn(turn, cfg.model))
+        console.print(render_turn(turn, turn_cfg.model))
         if turn.ok:
             history = (*history, turn)
 
@@ -104,6 +109,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                       help="chat mode (v0.1): one model call per question, with the full schema briefing")
     mode.add_argument("--agent", dest="mode", action="store_const", const="agent",
                       help="agent mode (v0.2): a Strands agent that tests its SQL before answering")
+    mode.add_argument("--routed", dest="mode", action="store_const", const="routed",
+                      help="routed mode: score the question with System One, then chat or agent")
     parser.set_defaults(mode=os.environ.get("FIREWORKS_MODE", "chat"))
     parser.add_argument("--db-url", default=os.environ.get("DATABASE_URL", db.DEFAULT_URL),
                         help="SQLAlchemy URL of the database, e.g. "
@@ -122,6 +129,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.mode not in MODES:
         parser.error(f"FIREWORKS_MODE must be one of {', '.join(MODES)}, not {args.mode!r}")
     return args
+
+
+def open_question(
+    cfg: Config, question: str, ask: Ask | None, engine: Engine, tables: tuple[SchemaTable, ...], api_key: str,
+) -> tuple[Ask, Config]:
+    """Reuse the startup session, or in routed mode score the question and open a new one."""
+    if cfg.mode != "routed":
+        return ask, cfg
+    routed = question_config(cfg, question, api_key)
+    return make_session(routed, engine, tables, api_key), routed
 
 
 def render_banner(cfg: Config, dialect: str, n_tables: int) -> RenderableType:

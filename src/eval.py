@@ -5,9 +5,11 @@ Modes compared:
   chat    v0.1: full briefing, one model call, one repair on error
   agent          v0.2: Strands agent with schema tools; follow-ups see the previous result's rows
   agent-no-rows  agent mode without the previous result's rows (follow-up comparison)
+  routed         System One scores each question, then chat or agent for that question
 
 The followup set is multi-turn: each conversation runs in one session, with the model's own earlier
-turns as history (as in the CLI), and every turn is scored. The baseline has no history, so it skips it.
+turns as history (as in the CLI), and every turn is scored. Routed mode opens a new session per turn
+so the score can change the path. The baseline has no history, so it skips it.
 
 A prediction is correct when its rows match the gold query's rows (execution accuracy, as in BIRD).
 Writes eval/report_<set>.json; with the dev set, also eval/dev_answers.json.
@@ -40,6 +42,13 @@ from src.chat import (
     make_session,
 )
 from src.context import Table, load_tables
+from src.decider import (
+    RUNE_CACHED_USD_PER_MILLION,
+    RUNE_INPUT_USD_PER_MILLION,
+    RUNE_MODEL,
+    RUNE_OUTPUT_USD_PER_MILLION,
+    question_config,
+)
 from src.fireworks import Message
 from src.utils import ROOT
 
@@ -50,8 +59,9 @@ MODE_SETTINGS: dict[str, dict[str, Any]] = {
     "chat": {"mode": "chat"},
     "agent": {"mode": "agent"},
     "agent-no-rows": {"mode": "agent", "history_rows": 0},
+    "routed": {"mode": "routed"},
 }
-FOLLOWUP_MODES = ["chat", "agent", "agent-no-rows"]
+FOLLOWUP_MODES = ["chat", "agent", "agent-no-rows", "routed"]
 BASELINE_PROMPT = "Convert this question to SQL:\n{question}"
 ORDER_BY = re.compile(r"\border\s+by\b", re.IGNORECASE)
 PARENS = re.compile(r"\([^()]*\)")
@@ -70,6 +80,7 @@ class Price(BaseModel):
 PRICES = {  # Fireworks serverless list prices, checked 2026-11-25
     "accounts/fireworks/models/glm-5p3-flash": Price(input=0.15, cached=0.03, output=0.50),
     "accounts/fireworks/models/kimi-k3": Price(input=3.00, cached=0.30, output=15.00),
+    RUNE_MODEL: Price(input=RUNE_INPUT_USD_PER_MILLION, cached=RUNE_CACHED_USD_PER_MILLION, output=RUNE_OUTPUT_USD_PER_MILLION),
 }
 
 
@@ -276,22 +287,30 @@ def run_one(mode: str, q: Question, cfg: Config, tables: tuple[Table, ...], api_
     engine = db.connect()
     if mode == "baseline":
         turn = run_baseline(q.question, engine, cfg, api_key)
-    else:
-        turn = make_session(cfg, engine, tables, api_key)(q.question, ())
-    return to_record(mode, q.id, q.tier, 0, turn, q.gold_sql, gold, cfg.model)
+        return to_record(mode, q.id, q.tier, 0, turn, q.gold_sql, gold, cfg.model)
+    turn_cfg = question_config(cfg, q.question, api_key)
+    turn = make_session(turn_cfg, engine, tables, api_key)(q.question, ())
+    return to_record(mode, q.id, q.tier, 0, turn, q.gold_sql, gold, turn_cfg.model)
 
 
 def run_conversation(mode: str, conv: Conversation, cfg: Config, tables: tuple[Table, ...], api_key: str,
                      gold: dict[str, list[tuple]]) -> list[Record]:
-    """Every turn of one conversation in one session, with the model's own earlier turns as history."""
+    """Every turn of one conversation, with the model's own earlier turns as history.
+
+    Chat and agent keep one session. Routed mode scores each turn, then opens a session for that path.
+    """
     records: list[Record] = []
     history: tuple[Turn, ...] = ()
     engine = db.connect()
-    ask = make_session(cfg, engine, tables, api_key)
+    ask = None if cfg.mode == "routed" else make_session(cfg, engine, tables, api_key)
     for n, t in enumerate(conv.turns, 1):
+        turn_cfg = cfg
+        if cfg.mode == "routed":
+            turn_cfg = question_config(cfg, t.question, api_key)
+            ask = make_session(turn_cfg, engine, tables, api_key)
         turn = ask(t.question, history)
         history = (*history, turn)
-        records.append(to_record(mode, f"{conv.id}.{n}", conv.tier, n, turn, t.gold_sql, gold[f"{conv.id}.{n}"], cfg.model))
+        records.append(to_record(mode, f"{conv.id}.{n}", conv.tier, n, turn, t.gold_sql, gold[f"{conv.id}.{n}"], turn_cfg.model))
     return records
 
 

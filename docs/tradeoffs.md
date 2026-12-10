@@ -41,20 +41,22 @@ BIRD's own finding backs this choice: missing value and domain knowledge is the 
 
 ## 3. What are the trade-offs between different agent architectures for this problem?
 
-**Today:** two modes behind one interface (`make_session`). `chat` (v0.1) is a fixed pipeline with one model call on the happy path: briefing, generate, guard, run, repair once. `agent` (v0.2) is a Strands tool-calling loop: outline, then explore, test with `run_sql`, and answer, capped at 8 model calls.
+**Today:** three modes behind one interface (`make_session`). `chat` (v0.1) is a fixed pipeline with one model call on the happy path: briefing, generate, guard, run, repair once. `agent` (v0.2) is a Strands tool-calling loop: outline, then explore, test with `run_sql`, and answer, capped at 8 model calls. `routed` scores the question with System One (`rune`) and then opens a chat or agent session for that question. Rune never writes SQL. See [decider.md](decider.md).
 
 | Architecture | Latency | Reliability | Fit |
 |---|---|---|---|
 | **Single call plus repair (chat mode, default)** | 1 call, 2 at most | Predictable and easy to test | Meets the under-3s target |
 | **Tool-calling agent loop (agent mode)** | 2–5+ calls | Can self-check, but has more ways to fail | Better for ambiguous questions and wide schemas |
 | Multi-stage (schema linking, then generation, then verification) | 3+ calls | Strong on benchmarks (DIN-SQL style) | Too slow for interactive use as the default |
-| Router (a small model triages and escalates hard questions) | 1–2 calls | Puts the cost where it's needed | A good next step once the eval shows which questions fail |
+| **Router (`routed`)** | one score, then the chat or agent path | Puts kimi-k3 on hard questions; chat on glm-5p3-flash if the score fails | Easy: chat on glm-5p3-flash. Medium: agent on glm-5p3-flash. Hard: agent on kimi-k3 |
 
 The pipeline is plain functions with frozen Pydantic models, so each stage can be tested and swapped. Agent mode was added as one more session type, not a rewrite. Strands handles the loop, the tool schemas and structured output. We added loop limits, because by default Strands retries structured output without end, and a database connection per tool call, because Strands runs tools on worker threads.
 
-> **Measured (v0.2), 200 golden questions:** chat 86%, P50 1.07s, $0.00014 a query. Agent 82%, P50 2.31s, $0.00027 a query. The agent won 6 questions and lost 14. On a schema this small, the loop costs more than it earns. A router that tries chat first and escalates to the agent is the next design to measure.
+> **Measured (v0.2), 200 golden questions:** chat 86%, P50 1.07s, $0.00014 a query. Agent 82%, P50 2.31s, $0.00027 a query. The agent won 6 questions and lost 14. On a schema this small, the loop costs more than it earns. A router that tries chat first and escalates was the next design to measure. `routed` scores first instead, and that run is still outstanding.
 >
-> **Update when:** a router is added, or the agent's prompt changes (for example a "no unstated filters" rule).
+> **Routed (not measured):** the router now scores first, instead of trying chat and escalating. Easy goes to chat on glm-5p3-flash, medium to the agent on the same model, hard to the agent on kimi-k3. A Fireworks error uses chat on glm-5p3-flash. The router is about $0.15 a day at 30,000 questions (about 120 uncached input tokens at $0.042 per 1M, $0 output). That is not included in the SQL costs above. No paid eval was run.
+>
+> **Update when:** a routed eval is run, or the agent's prompt changes (for example a "no unstated filters" rule).
 
 ## 4. What are the trade-offs between open-source and proprietary models for this use case?
 
@@ -94,7 +96,7 @@ Only the previous result's rows are added, capped at 10. Earlier results are alr
 - **Bounded worst case.** One repair at most, a 15s SQL timeout, and at most 1,000 rows fetched.
 - **Visible costs.** Every answer prints total, model and SQL time, tokens (including cached) and the number of attempts, so you can check each trade-off against real numbers.
 
-The next lever is model choice per question (a router), measured on the eval.
+Routed mode is model choice per question. System One picks the path; the score is about $0.15 a day at 30,000 questions and is separate from the SQL model's cost. Accuracy against chat and agent is not measured yet.
 
 > **Measured (v0.1):** P50 1.00s, P95 1.54s, $0.00011 per query ($3.31 a day at 30k). The model call is about 98% of the time, and the cache serves about 99% of input tokens. See [reports.md](reports.md).
 >
@@ -102,9 +104,9 @@ The next lever is model choice per question (a router), measured on the eval.
 >
 > **Load time (v0.2):** startup took about 4.5s, almost all of it the database scan (row and value counts on every column, including the 1M-row `trans` table). The scanned schema is now cached in `.cache/` until the database, the docs or the inspection code change. Startup is now 0.56s in chat mode and 1.31s in agent mode; Strands is imported only in agent mode.
 >
-> **Agent loop (v0.2, optimized):** the first loop gave the agent only the outline, so it spent model calls on `describe_table` to fetch notes the chat prompt already had in cache. Now the full briefing sits in the agent's cached prompt while it fits, the agent tests once with `run_sql`, and a rule stops it adding unasked conditions or columns. Golden: 82% to 90%, P50 2.31s to 1.80s, P95 3.25s, 3.1 to 2.1 tool calls. Follow-ups: 93% to 100%. Cost per query rose from $0.00027 to $0.00030, because the larger prompt is mostly cached. A router (chat first, the agent on an error or empty result) is the next lever.
+> **Agent loop (v0.2, optimized):** the first loop gave the agent only the outline, so it spent model calls on `describe_table` to fetch notes the chat prompt already had in cache. Now the full briefing sits in the agent's cached prompt while it fits, the agent tests once with `run_sql`, and a rule stops it adding unasked conditions or columns. Golden: 82% to 90%, P50 2.31s to 1.80s, P95 3.25s, 3.1 to 2.1 tool calls. Follow-ups: 93% to 100%. Cost per query rose from $0.00027 to $0.00030, because the larger prompt is mostly cached. A router that tried chat first was the next lever; `routed` scores first instead, and is not measured yet.
 >
-> **Update when:** a router is added, or a dedicated deployment replaces serverless.
+> **Update when:** a routed eval reports accuracy, P50/P95 and cost against chat and agent, or a dedicated deployment replaces serverless.
 
 ## 7. How would you approach post-training (fine-tuning) to improve the model for this database over time? What data would you need, and when does it beat prompt or retrieval changes?
 
