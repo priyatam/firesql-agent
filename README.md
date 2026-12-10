@@ -42,6 +42,7 @@ Both modes share a briefing built once at startup (schema, column notes from `da
 3. [docs/reports.md](docs/reports.md) — Eval runs and key metrics (accuracy, latency, cost) per version
 4. [docs/findings.md](docs/findings.md) — Key findings from the evals, one numbered point each
 5. [docs/data.md](docs/data.md) — The `financial` database: table sizes, how the tables join, coded values and gotchas
+6. [docs/evals.md](docs/evals.md) — The question sets (dev, golden, follow-up, BIRD), where accuracy stands, and the plan to raise it before fine-tuning
 
 ## Prerequisites
 
