@@ -28,6 +28,8 @@ At startup, `context.py` builds a full briefing of every table and column, the c
 6. **One interface over every mode.** Chat and agent sit behind `make_session`, shared by the CLI, the eval and a future router.
 7. **Any SQL database, read-only.** `db.py` connects through SQLAlchemy (`--db-url`). SQLite, PostgreSQL, MySQL and MariaDB sessions are read-only with a query time limit; other dialects get a warning to use a `SELECT`-only user.
 
+**Tools, answer cache, and budgets** (items 1, 5 and 7 in [future.md](future.md)). The briefing still answers most questions with no tool call. The agent can also `find_columns`, `match_value`, `explain_sql`, `similar_examples` and `ask_user`. The loop stops when the tested query returns rows, when the model declines or asks the user, or when a budget runs out: model calls (`max_turns`), tokens (`max_tokens`) and wall time (`max_seconds`), and it will not repeat an identical tool call. The stop reason and a per-step trace (tool, arguments, rows, milliseconds) are on the `Turn`, and the eval report copies both. `make_session` caches a successful SQL by the normalised question, the mode and the schema fingerprint from `schema_key`. A hit skips the model and re-runs that SQL. A schema change uses a new fingerprint, so every old entry is left unread. `similar_examples` returns the closest verified pairs it is given; it does not load or split the golden set.
+
 What I learned getting here, from schema grounding to the agent-loop changes that took the agent from 82% to 90%, is in [findings.md](findings.md).
 
 ## Fireworks platform

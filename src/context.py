@@ -24,7 +24,9 @@ from __future__ import annotations
 import csv
 import hashlib
 import re
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,10 @@ NUMBER_RE = re.compile(r"^-?\d+(\.\d+)?$")
 CACHE_DIR = ROOT / ".cache"
 INSPECT_TIMEOUT_S = 10.0  # per inspection query; past it, a column is shown without its values
 INSPECT_WORKERS = 8
+COLUMN_LIMIT = 20  # find_columns: matches returned to the model
+MATCH_LIMIT = 5  # match_value: closest stored values
+MIN_VALUE_SCORE = 0.54  # token similarity, with a shared prefix, that still counts as the same word
+MIN_PREFIX = 3
 
 
 class ColumnDoc(BaseModel):
@@ -95,6 +101,177 @@ def find_table(tables: tuple[Table, ...], name: str) -> Table | None:
     wanted = name.strip().replace('"', "").replace("`", "")
     exact = next((t for t in tables if qualified(t) == wanted), None)
     return exact or next((t for t in tables if t.name == wanted), None)
+
+
+class ColumnHit(BaseModel):
+    """One column (or table) whose name, notes or coded values contain a search word."""
+
+    model_config = ConfigDict(frozen=True)
+    table: str
+    column: str
+    where: str
+    text: str
+
+
+class ValueMatch(BaseModel):
+    """A stored value close to the words the user said."""
+
+    model_config = ConfigDict(frozen=True)
+    table: str
+    column: str
+    value: str
+    score: float
+
+
+def find_columns(tables: tuple[Table, ...], terms: str, limit: int = COLUMN_LIMIT) -> tuple[ColumnHit, ...]:
+    """Keyword search over table names, column names, notes and coded values."""
+    words = [word for word in re.findall(r"[a-z0-9]+", terms.casefold()) if len(word) > 1]
+    if not words:
+        return ()
+    hits: list[ColumnHit] = []
+    for table in tables:
+        if _contains(qualified(table), words) or _contains(table.description, words):
+            hits.append(ColumnHit(table=qualified(table), column="", where="table", text=table.description or qualified(table)))
+        for col in table.columns:
+            fields = (
+                ("name", col.name),
+                ("label", col.label),
+                ("description", col.description),
+                ("notes", col.notes),
+                ("values", ", ".join(col.values)),
+            )
+            matched = next(((where, text) for where, text in fields if _contains(text, words)), None)
+            if matched:
+                where, text = matched
+                hits.append(ColumnHit(table=qualified(table), column=col.name, where=where, text=text[:200]))
+        if len(hits) >= limit:
+            break
+    return tuple(hits[:limit])
+
+
+def match_value(tables: tuple[Table, ...], column: str, text: str, limit: int = MATCH_LIMIT) -> tuple[ValueMatch, ...]:
+    """Fuzzy match from a user's word to the codes and names stored in one column.
+
+    Notes win: a word that appears next to a quoted code ("weekly" beside 'POPLATEK TYDNE') scores 1.
+    Otherwise a stored value matches when it contains the word, or a token shares a prefix and is close.
+    """
+    query = text.strip()
+    if not query:
+        return ()
+    found: list[ValueMatch] = []
+    seen: set[tuple[str, str, str]] = set()
+    for table, col in _columns_named(tables, column):
+        for value, score in _value_scores(col, query):
+            key = (qualified(table), col.name, value)
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(ValueMatch(table=qualified(table), column=col.name, value=value, score=round(score, 2)))
+    found.sort(key=lambda item: (-item.score, item.value))
+    return tuple(found[:limit])
+
+
+def extra_notes(docs_dir: Path = DOCS_DIR) -> dict[tuple[str, str], str]:
+    """Value notes a description CSV left in an unnamed extra column, keyed by (table, column).
+
+    The bundled account.csv puts the frequency codes in that extra column, so inspection never
+    sees "weekly". Search tools read it here. The briefing is unchanged.
+    """
+    if not docs_dir.is_dir():
+        return {}
+    found: dict[tuple[str, str], str] = {}
+    for path in sorted(docs_dir.glob("*.csv")):
+        with path.open(newline="", encoding="utf-8-sig") as handle:
+            for row in csv.DictReader(handle):
+                extra = (row.get("") or "").strip()
+                name = (row.get("original_column_name") or "").strip()
+                if extra and name:
+                    found[(path.stem, name)] = _clean(extra)
+    return found
+
+
+def with_extra_notes(tables: tuple[Table, ...], notes: dict[tuple[str, str], str]) -> tuple[Table, ...]:
+    """A copy of `tables` whose columns include `notes` where the column's own notes do not."""
+    if not notes:
+        return tables
+    updated = []
+    for table in tables:
+        columns = []
+        changed = False
+        for col in table.columns:
+            extra = notes.get((table.name, col.name), "")
+            if extra and extra not in col.notes:
+                columns.append(col.model_copy(update={"notes": "; ".join(part for part in (col.notes, extra) if part)}))
+                changed = True
+            else:
+                columns.append(col)
+        updated.append(table.model_copy(update={"columns": tuple(columns)}) if changed else table)
+    return tuple(updated)
+
+
+def _contains(text: str, words: list[str]) -> bool:
+    hay = text.casefold()
+    return any(word in hay for word in words)
+
+
+def _columns_named(tables: tuple[Table, ...], column: str) -> tuple[tuple[Table, Column], ...]:
+    name = column.strip().replace('"', "").replace("`", "")
+    if "." in name:
+        table_name, col_name = name.rsplit(".", 1)
+        table = find_table(tables, table_name)
+        col = next((c for c in table.columns if c.name.casefold() == col_name.casefold()), None) if table else None
+        return ((table, col),) if table is not None and col is not None else ()
+    found = [
+        (table, col)
+        for table in tables
+        for col in table.columns
+        if col.name.casefold() == name.casefold() or (col.label and col.label.casefold() == name.casefold())
+    ]
+    return tuple(found)
+
+
+def _value_scores(col: Column, query: str) -> list[tuple[str, float]]:
+    scores: list[tuple[str, float]] = []
+    for segment in re.split(r"[;\n]", col.notes):
+        if query.casefold() not in segment.casefold():
+            continue
+        for code in re.findall(r"['\"]([^'\"]+)['\"]", segment):
+            code = code.strip()
+            if code:
+                scores.append((code, 1.0))
+    for value in col.values:
+        score = _fuzzy(query, value)
+        if score >= MIN_VALUE_SCORE:
+            scores.append((value, score))
+    return scores
+
+
+def _fuzzy(query: str, value: str) -> float:
+    left, right = _fold(query), _fold(value)
+    if not left or not right:
+        return 0.0
+    if left == right or left in right or right in left:
+        return 1.0
+    best = 0.0
+    for token in re.findall(r"[a-z0-9]+", right) or [right]:
+        ratio = SequenceMatcher(None, left, token).ratio()
+        if (_prefix(left, token) >= MIN_PREFIX and ratio >= MIN_VALUE_SCORE) or ratio >= 0.9:
+            best = max(best, ratio)
+    whole = SequenceMatcher(None, left, right).ratio()
+    return max(best, whole) if whole >= 0.9 else best
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().casefold()
+
+
+def _prefix(left: str, right: str) -> int:
+    count = 0
+    for a, b in zip(left, right):
+        if a != b:
+            break
+        count += 1
+    return count
 
 
 def cache_path(engine: Engine, cache_dir: Path = CACHE_DIR, docs_dir: Path = DOCS_DIR, schemas: tuple[str, ...] = ()) -> Path:
