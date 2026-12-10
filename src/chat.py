@@ -92,7 +92,7 @@ class ReplyError(ValueError):
 class Config(BaseModel):
     model_config = ConfigDict(frozen=True)
     model: str = DEFAULT_MODEL
-    mode: Literal["chat", "agent"] = "chat"  # v0.1 or v0.2, see make_session below
+    mode: Literal["chat", "agent", "routed"] = "chat"  # v0.1, v0.2, or per-question routing
     reasoning_effort: str | None = "low"
     max_repairs: int = 1
     history_turns: int = 3
@@ -245,18 +245,25 @@ def _strip_code_fences(text: str) -> str:
 
 # --- sessions: one interface over every version ------------------------------------------------
 #
-#   chat  v0.1: one model call with the full briefing, plus one repair on error
-#   agent        v0.2: a Strands agent that explores the schema with tools, then answers
+#   chat    v0.1: one model call with the full briefing, plus one repair on error
+#   agent   v0.2: a Strands agent that explores the schema with tools, then answers
+#   routed        System One scores the question, then this opens chat or agent
 #
 # agent.py imports this module, so it is imported inside the functions (and Strands loads only in agent mode).
 
-MODES = ("chat", "agent")
+MODES = ("chat", "agent", "routed")
 
 Ask = Callable[[str, tuple[Turn, ...]], Turn]
 
 
 def make_session(cfg: Config, engine: Engine, tables: tuple[Table, ...], api_key: str) -> Ask:
-    """A fresh conversation in the configured mode: ask(question, history) -> Turn. Call again to reset."""
+    """A fresh conversation in chat or agent mode: ask(question, history) -> Turn. Call again to reset.
+
+    Routed mode decides per question first, then calls this with chat or agent. A session built
+    before that decision would ignore the route.
+    """
+    if cfg.mode == "routed":
+        raise ValueError("routed mode decides per question, then calls make_session with chat or agent")
     briefing = render_briefing(tables)
     cfg = cfg.model_copy(update={"dialect": db.dialect(engine), "cache_key": cfg.cache_key or cache_key(cfg.mode, briefing)})
     if cfg.mode == "agent":
