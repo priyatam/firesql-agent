@@ -75,5 +75,5 @@ def load_index(path: str) -> Index:
     """The corpus at path, indexed once per process."""
     file = Path(path)
     if not file.is_file():
-        raise SystemExit(f"No examples file at {file}. For BIRD's: uv run --with remotezip python -m src.bird train")
+        raise SystemExit(f"No examples file at {file}. For BIRD's: uv run --with remotezip python -m src.eval.bird train")
     return build_index(TypeAdapter(tuple[Example, ...]).validate_json(file.read_bytes()))

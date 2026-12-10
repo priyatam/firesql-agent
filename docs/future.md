@@ -46,7 +46,7 @@ Build the data side now, so training is a decision rather than a project:
 
 1. Export verified pairs as Fireworks SFT JSONL (system briefing, question, `{reasoning, sql}`).
 2. Hold out the analyst golden set; never train on it.
-3. Package `rows_match` from `src/eval.py` as the reward for reinforcement fine-tuning, so training optimises exactly what the eval measures.
+3. Package `rows_match` from `src/eval/__init__.py` as the reward for reinforcement fine-tuning, so training optimises exactly what the eval measures.
 
 Train only when the eval shows recurring errors that better context and examples don't fix, or to move to a smaller, faster model. See [Appendix A](solution.md#appendix-a-fine-tuning-roadmap).
 

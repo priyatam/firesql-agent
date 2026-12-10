@@ -33,7 +33,7 @@ Both modes share a briefing built once at startup (schema, column notes from `da
 5. **Grounded in your data.** The model sees tables, keys, row counts and the real stored values of coded columns. Column notes come from CSVs you supply with `--docs-dir`, or from comments stored in the database. The schema is read once and cached.
 6. **Safe by default.** Only a single read-only `SELECT` runs, with a 15s limit and at most 1,000 rows. Every query, including the agent's test queries, goes through the same guard.
 7. **Transparent answers.** Every answer shows the SQL, the rows, and a stats line with time, tokens, cache hits and tool calls.
-8. **Built-in evals.** Three question sets (10 dev, 200 golden, 46 follow-up turns) score every mode against a naive one-line prompt on accuracy, P50/P95 latency and cost. `--rescore` re-grades saved runs for free, and `src/golden.py` generates new verified question sets.
+8. **Built-in evals.** Three question sets (10 dev, 200 golden, 46 follow-up turns) score every mode against a naive one-line prompt on accuracy, P50/P95 latency and cost. `--rescore` re-grades saved runs for free, and `src/eval/golden.py` generates new verified question sets.
 
 ## Docs
 
@@ -124,7 +124,7 @@ uv run python -m src.eval --set golden   # 200 synthetic questions, about $0.12
 uv run python -m src.eval --set followup # 15 multi-turn conversations (46 turns), about $0.03
 uv run python -m src.eval --set golden --modes agent   # one mode only; other modes' saved results are kept
 uv run python -m src.eval --set golden --rescore   # re-grade a saved report locally, no model calls
-uv run python -m src.bird                           # once: download BIRD's dev set into eval/bird/ (about 350 MB)
+uv run python -m src.eval.bird                   # once: download BIRD's dev set into eval/bird/ (about 350 MB)
 uv run python -m src.eval --dataset bird-100       # BIRD's human-labelled financial questions
 uv run python -m src.eval --dataset bird-1000      # 1,000 BIRD questions across 11 databases; add --evidence for BIRD's hints
 uv run python -m src.eval --dataset bird-dev --modes chat --examples 4 --examples-from dev --tag try1   # iterate on bird-dev
@@ -162,12 +162,13 @@ Inside the CLI:
 4. `src/context.py` — Schema knowledge: the table models, the briefing from schema, column docs and real values, and lookups such as `find_table`
 5. `src/db.py` — Owns every connection and query (including `top_values` for the agent's sampling tool): SQLAlchemy, read-only sessions and a per-query time limit for SQLite, PostgreSQL, MySQL and MariaDB
 6. `src/fireworks.py` — A minimal Fireworks chat-completions client (standard library only)
-7. `src/eval.py` — Runs the baseline and each mode on the dev, golden or follow-up questions; writes `eval/report_<set>.json` and `eval/dev_answers.json`
-8. `src/golden.py` — Generates the synthetic golden set (questions first, then SQL verified by agreement) into `eval/golden_questions.json`
-9. `src/utils.py` — Project paths and the provided SQLite and column-doc helpers
-10. `tests/` — Offline unit tests
-11. `data/` — The given dataset: the database, column-description CSVs and the 10 dev questions (never modified)
-12. `eval/` — The golden question set and eval reports
+7. `src/eval/__init__.py` — Runs the baseline and each mode on the dev, golden or follow-up questions; writes `eval/report_<set>.json` and `eval/dev_answers.json`
+8. `src/eval/bird.py` — Downloads BIRD's dev set and picks the `--dataset` question sets
+9. `src/eval/golden.py` — Generates the synthetic golden set (questions first, then SQL verified by agreement) into `eval/golden_questions.json`
+10. `src/utils.py` — Project paths and the provided SQLite and column-doc helpers
+11. `tests/` — Offline unit tests
+12. `data/` — The given dataset: the database, column-description CSVs and the 10 dev questions (never modified)
+13. `eval/` — The golden question set and eval reports
 
 ## License
 

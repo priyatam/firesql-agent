@@ -15,7 +15,7 @@ The baseline has no history, so it skips it.
 A prediction is correct when its rows match the gold query's rows (execution accuracy, as in BIRD).
 Writes eval/report_<set>.json; with the dev set, also eval/dev_answers.json.
 
---dataset bird-100|bird-1000 runs BIRD's human-labelled dev questions instead (see bird.py), each on its own
+--dataset bird-100|bird-1000 runs BIRD's human-labelled dev questions instead (see src/eval/bird.py), each on its own
 database with that database's column notes, and writes eval/report_<dataset>.json. Add --evidence to give the
 model BIRD's hint with each question. These runs are graded with BIRD's own metric (bird_match): the same set of
 rows, ignoring order and duplicates, with no cap on the answer's rows.
@@ -37,7 +37,7 @@ from dotenv import find_dotenv, load_dotenv
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 from sqlalchemy.engine import Engine
 
-from src import bird, db, fireworks
+from src import db, fireworks
 from src.chat import (
     DEFAULT_MODEL,
     MODES,
@@ -58,6 +58,8 @@ from src.decider import (
 )
 from src.fireworks import Message
 from src.utils import ROOT
+
+from . import bird
 
 QUESTION_SETS = {"dev": ROOT / "data" / "dev_questions_with_answers.json", "golden": ROOT / "eval" / "golden_questions.json"}
 FOLLOWUP_SET = ROOT / "eval" / "followup_questions.json"
@@ -240,7 +242,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--answers-from", default="chat", help="mode whose dev answers go to eval/dev_answers.json")
     p.add_argument("--rescore", action="store_true", help="re-grade the saved report's SQL locally; no model calls")
     p.add_argument("--dataset", choices=list(bird.DATASETS), default=None,
-                   help="BIRD's human-labelled dev questions instead of --set (download: uv run python -m src.bird)")
+                   help="BIRD's human-labelled dev questions instead of --set (download: uv run python -m src.eval.bird)")
     p.add_argument("--evidence", action="store_true", help="with --dataset: append BIRD's hint to each question")
     p.add_argument("--examples", type=int, default=0, help="with --dataset: worked examples per question from BIRD's training set")
     p.add_argument("--examples-from", choices=["train", "dev", "both"], default="train",

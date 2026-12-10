@@ -52,7 +52,7 @@ On `FireworksError`, use chat on `accounts/fireworks/models/glm-5p3-flash`.
 
 `decide` returns a `Route`. Copy `mode` and `model` onto `Config` with `model_copy`, then call `make_session` once per question. `make_session` already branches: agent calls `build_agent` with `cfg.model`; chat calls `answer` with `cfg.model`. Pass `chat` or `agent` on that `Config`. A session built at startup ignores a later `Route`. Rune does not call the agent.
 
-`src/cli.py` and `src/eval.py` build one session before the questions. In `routed` mode, call `decide`, copy the route, then `make_session`, inside the per-question loop. Add `routed` beside `chat` and `agent` in `MODES`.
+`src/cli.py` and `src/eval/__init__.py` build one session before the questions. In `routed` mode, call `decide`, copy the route, then `make_session`, inside the per-question loop. Add `routed` beside `chat` and `agent` in `MODES`.
 
 ## Cost
 

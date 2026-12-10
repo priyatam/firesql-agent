@@ -1,7 +1,7 @@
 """BIRD benchmark data: downloads BIRD's dev split and picks the bird-100 or bird-1000 question set from it.
 
 This module owns the BIRD files under eval/bird/ (ignored by git): the download, the database and column-note
-paths, and which questions each set holds. eval.py runs and scores them (--dataset). Unlike the model-written
+paths, and which questions each set holds. The eval package runs and scores them (--dataset). Unlike the model-written
 golden set, BIRD's gold SQL was written by people.
 
   bird-100   the first 100 questions on financial, the database the CLI ships with
@@ -9,9 +9,9 @@ golden set, BIRD's gold SQL was written by people.
   bird-dev       bird-100 plus 200 of bird-1000's questions on the other databases: the set to iterate on
   bird-holdout   the rest of bird-1000, never used while iterating: score it once, with the final setup
 
-Download once with: uv run python -m src.bird
+Download once with: uv run python -m src.eval.bird
 BIRD's training questions (worked examples for --examples, from 69 other databases) come from an 8.9 GB zip, so only
-train.json is fetched from it: uv run --with remotezip python -m src.bird train
+train.json is fetched from it: uv run --with remotezip python -m src.eval.bird train
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ def prompt(item: BirdItem, evidence: bool) -> str:
 def load(name: str, bird_dir: Path = BIRD_DIR) -> tuple[BirdItem, ...]:
     path = bird_dir / "dev.json"
     if not path.is_file():
-        raise SystemExit(f"No BIRD data at {bird_dir}. Download it with: uv run python -m src.bird")
+        raise SystemExit(f"No BIRD data at {bird_dir}. Download it with: uv run python -m src.eval.bird")
     return select(TypeAdapter(tuple[BirdItem, ...]).validate_json(path.read_bytes()), name)
 
 
@@ -143,7 +143,7 @@ def download_train(bird_dir: Path = BIRD_DIR) -> None:
     try:
         from remotezip import RemoteZip
     except ModuleNotFoundError:
-        raise SystemExit("Run: uv run --with remotezip python -m src.bird train") from None
+        raise SystemExit("Run: uv run --with remotezip python -m src.eval.bird train") from None
     bird_dir.mkdir(parents=True, exist_ok=True)
     with RemoteZip(TRAIN_URL) as bundle:
         (bird_dir / "train.json").write_bytes(bundle.read(TRAIN_MEMBER))

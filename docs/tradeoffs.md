@@ -123,7 +123,7 @@ Routed mode is model choice per question. System One picks the path; the score i
 
 The roadmap is also summarized in [solution.md](solution.md).
 
-> **Measured (v0.2):** the synthetic dataset exists: 200 questions in `eval/golden_questions.json`, from `src/golden.py`. `kimi-k3` wrote 289 questions without SQL. It then wrote SQL for each two or three times, and 275 questions agreed. 200 were kept, balanced across tiers. It cost about $11.27 at list prices. That was too much: `glm-5p3-flash` is now the default teacher, with a $2 cap. The same pipeline can produce SFT training pairs.
+> **Measured (v0.2):** the synthetic dataset exists: 200 questions in `eval/golden_questions.json`, from `src/eval/golden.py`. `kimi-k3` wrote 289 questions without SQL. It then wrote SQL for each two or three times, and 275 questions agreed. 200 were kept, balanced across tiers. It cost about $11.27 at list prices. That was too much: `glm-5p3-flash` is now the default teacher, with a $2 cap. The same pipeline can produce SFT training pairs.
 >
 > **Update when:** an SFT run exists. Add its size, cost and accuracy change.
 

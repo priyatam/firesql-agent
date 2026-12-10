@@ -75,7 +75,7 @@ Column mismatches are 12 of chat's 27 misses and 9 of the agent's 21, and the st
 
 ## BIRD dev set (human-labelled)
 
-BIRD's own dev questions, with gold SQL written by people, run with `--dataset` (see `src/bird.py` and [evals.md](evals.md)). Graded with BIRD's own metric: the same set of rows, ignoring order and duplicates, with no cap on the answer's rows. Model `glm-5p3-flash`.
+BIRD's own dev questions, with gold SQL written by people, run with `--dataset` (see `src/eval/bird.py` and [evals.md](evals.md)). Graded with BIRD's own metric: the same set of rows, ignoring order and duplicates, with no cap on the answer's rows. Model `glm-5p3-flash`.
 
 **First run (2026-12-09), before any BIRD-specific change.** `bird-100` is the first 100 questions on `financial`, the golden set's database; `bird-1000` is a fixed sample across BIRD's 11 dev databases (999 scored; one gold query takes over 60s). *Lenient* also counts answers with extra columns. $0.92.
 

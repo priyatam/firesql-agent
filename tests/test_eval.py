@@ -1,5 +1,5 @@
 from src.eval import extract_sql, rows_match
-from src.golden import DraftQuestion, dedupe, sql_tier, unique_names
+from src.eval.golden import DraftQuestion, dedupe, sql_tier, unique_names
 
 
 def test_rows_match_ignores_names_order_and_float_noise():
@@ -42,7 +42,7 @@ def test_unique_names_keeps_every_column():
 
 
 def test_verify_keeps_a_question_only_when_two_samples_agree(monkeypatch):
-    from src import golden
+    from src.eval import golden
     from src.fireworks import Usage
 
     one = Usage(prompt_tokens=10, completion_tokens=5)

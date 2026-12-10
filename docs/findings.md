@@ -18,7 +18,7 @@
 
 9. **A strong teacher model is expensive.** Generating the 200-question golden set with `kimi-k3` cost about $11. The same eval runs with `glm-5p3-flash` cost cents, so it is now the default teacher, with a $2 cap.
 
-10. **No eval library fits text-to-SQL scoring with latency and cost.** [Strands Evals](https://strandsagents.com/docs/user-guide/evals-sdk/quickstart/), [Inspect AI](https://inspect.aisi.org.uk/) and [promptfoo](https://www.promptfoo.dev/) mainly add LLM judges, runners and viewers, and [BIRD's script](https://github.com/AlibabaResearch/DAMO-ConvAI/tree/main/bird) only compares result rows. None tracks latency and cost for our own model calls, so the custom `src/eval.py` exists.
+10. **No eval library fits text-to-SQL scoring with latency and cost.** [Strands Evals](https://strandsagents.com/docs/user-guide/evals-sdk/quickstart/), [Inspect AI](https://inspect.aisi.org.uk/) and [promptfoo](https://www.promptfoo.dev/) mainly add LLM judges, runners and viewers, and [BIRD's script](https://github.com/AlibabaResearch/DAMO-ConvAI/tree/main/bird) only compares result rows. None tracks latency and cost for our own model calls, so the custom `src/eval` package exists.
 
 11. **The pipeline stays synchronous; async and [aiostream](https://github.com/vxgmichel/aiostream) add nothing here.** Each question is a chain of dependent model calls, and model calls are about 98% of the time, so async can't overlap anything. At 30,000 queries a day (about 0.35 per second), threads already cover concurrency. Async would also spread through about 7 files, wrap every blocking SQLite and HTTP call, and add stream operators to what are a few plain function calls, making the code harder to read with no change to accuracy, latency or cost.
 

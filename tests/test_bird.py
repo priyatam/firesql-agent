@@ -2,9 +2,10 @@ import json
 
 import pytest
 
-from src import bird, db
+from src import db
 from src import eval as ev
 from src.chat import Config, Turn
+from src.eval import bird
 
 
 def item(qid: int, db_id: str, difficulty: str = "simple", evidence: str = "") -> bird.BirdItem:
@@ -41,7 +42,7 @@ def test_hint_is_added_only_when_asked():
 
 
 def test_load_fails_loudly_without_the_download(tmp_path):
-    with pytest.raises(SystemExit, match="python -m src.bird"):
+    with pytest.raises(SystemExit, match="python -m src.eval.bird"):
         bird.load("bird-100", tmp_path)
 
 

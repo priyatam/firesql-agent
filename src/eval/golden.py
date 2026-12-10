@@ -1,6 +1,6 @@
 """Generate the synthetic golden set: questions first, then execution-verified gold SQL.
 
-Run with: uv run python -m src.golden [--target 200]
+Run with: uv run python -m src.eval.golden [--target 200]
 
 Phase 1 (questions): a strong teacher model reads the database briefing (schema, column meanings,
 real coded values), reasons about what an analyst would ask, and writes questions by tier and theme.
