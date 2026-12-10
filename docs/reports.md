@@ -73,6 +73,26 @@ Per-question records for every mode are in `eval/report_golden.json`. Chat mode 
 
 Column mismatches are 12 of chat's 27 misses and 9 of the agent's 21, and the strict BIRD metric counts them as wrong. The agent's rule against unasked columns shows: 2 extra-column misses against chat's 7.
 
+## BIRD dev set (human-labelled)
+
+BIRD's own dev questions, with gold SQL written by people, run with `--dataset bird-100|bird-1000` (see `src/bird.py`). `bird-100` is the first 100 questions on `financial`, the same database as the golden set. `bird-1000` is a fixed sample of 1,000 across BIRD's 11 dev databases; one gold query took over 60s and was skipped, so 999 are scored. Questions go to the model without BIRD's hints unless `--evidence` is set. *Lenient* re-grades the same answers counting extra or reordered columns as correct (strict is BIRD's metric). Model `glm-5p3-flash`, run 2026-12-09, $0.92 for all three runs.
+
+| | Baseline | Chat | Agent |
+|---|---|---|---|
+| Golden set, same database (model-written, for comparison) | 8% | 86% | 90% |
+| **bird-100, strict** | 4% | 49% | **54%** |
+| bird-100, lenient | 4% | 59% | 63% |
+| bird-100 with BIRD's hints, strict / lenient | n/a | 55% / 66% | 56% / 68% |
+| **bird-1000 (11 databases), strict** | 7% | 44% | **47%** |
+| bird-1000, lenient | 8% | 56% | 55% |
+| bird-1000 tier 1 / 2 / 3 | 9% · 3% · 4% | 50% · 35% · 37% | 53% · 38% · 36% |
+| bird-1000 P50 / P95 | 1.28s / 2.33s | 0.79s / 1.83s | 1.46s / 3.90s |
+| bird-1000 cost per query | $0.00011 | $0.00028 | $0.00043 |
+
+By database (bird-1000, strict, chat / agent): superhero 75% / 79%, toxicology 63% / 55%, student_club 54% / 55%, california_schools 43% / 49%, codebase_community 45% / 50%, financial 45% / 48%, european_football_2 45% / 45%, debit_card_specializing 44% / 47%, formula_1 36% / 38%, card_games 28% / 34%, thrombosis_prediction 21% / 29%. `card_games` and `european_football_2` have briefings over 40k characters, so the agent gets the outline and uses its tools.
+
+**What it shows.** The golden set overstates accuracy by about 35 points on the same database. A model wrote its questions from the same briefing the CLI uses, and kept only questions its own SQL samples agreed on, so ambiguous or oddly phrased questions dropped out. About 10 points of the gap is answer shape: right rows, different columns. BIRD's hints add only 2–6 points strict, because the briefing already carries most value knowledge; the rest are misread questions and BIRD's own answer-key quirks. The agent's lead shrinks to 3–5 points strict and disappears lenient on bird-1000, at 1.6× chat's cost and a 3.9s P95. Grounding still carries over to unseen databases: 44–47% against 7% for the naive prompt, in the range BIRD reported for GPT-4 with hints (55%, see the [BIRD appendix](solution.md#appendix-b-the-bird-benchmark)), on different questions and at $0.0003–0.0004 a query.
+
 ## How it was run
 
 Latest run on 2026-11-25 with `glm-5p3-flash` on Fireworks serverless, on the v0.3 code; the whole rerun of all three sets cost about $0.16. Baseline and chat ran 8 questions in parallel and the agent 4, because at 8 the agent's extra requests hit throttling bursts (P95 44.6s; 2–5s when rerun one at a time).

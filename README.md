@@ -123,6 +123,9 @@ uv run python -m src.eval --set golden   # 200 synthetic questions, about $0.12
 uv run python -m src.eval --set followup # 15 multi-turn conversations (46 turns), about $0.03
 uv run python -m src.eval --set golden --modes agent   # one mode only; other modes' saved results are kept
 uv run python -m src.eval --set golden --rescore   # re-grade a saved report locally, no model calls
+uv run python -m src.bird                           # once: download BIRD's dev set into eval/bird/ (about 350 MB)
+uv run python -m src.eval --dataset bird-100       # BIRD's human-labelled financial questions
+uv run python -m src.eval --dataset bird-1000      # 1,000 BIRD questions across 11 databases; add --evidence for BIRD's hints
 ```
 
 Other eval options: `--set all` runs every set, `--limit N` only the first N questions, `--workers N` parallel requests, `--model ID` the model under test, and `--answers-from MODE` picks whose dev answers go to `eval/dev_answers.json`.

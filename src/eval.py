@@ -11,6 +11,10 @@ turns as history (as in the CLI), and every turn is scored. The baseline has no 
 
 A prediction is correct when its rows match the gold query's rows (execution accuracy, as in BIRD).
 Writes eval/report_<set>.json; with the dev set, also eval/dev_answers.json.
+
+--dataset bird-100|bird-1000 runs BIRD's human-labelled dev questions instead (see bird.py), each on its own
+database with that database's column notes, and writes eval/report_<dataset>.json. Add --evidence to give the
+model BIRD's hint with each question.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from dotenv import find_dotenv, load_dotenv
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 from sqlalchemy.engine import Engine
 
-from src import db, fireworks
+from src import bird, db, fireworks
 from src.chat import (
     DEFAULT_MODEL,
     MODES,
@@ -160,8 +164,12 @@ def main() -> None:
     load_dotenv(find_dotenv(usecwd=True))
     args = parse_args()
     if args.rescore:
+        if args.dataset:
+            sys.exit("--rescore works with --set only.")
         return rescore(args.set)
     api_key = os.environ.get("FIREWORKS_API_KEY") or sys.exit("FIREWORKS_API_KEY is not set.")
+    if args.dataset:
+        return run_dataset(args, api_key)
     followup = args.set == "followup"
     modes = args.modes or (FOLLOWUP_MODES if followup else ["baseline", *MODES])
     engine = db.connect()  # the bundled SQLite benchmark; gold SQL is written for SQLite
@@ -212,7 +220,62 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--limit", type=int, default=0, help="only the first N questions")
     p.add_argument("--answers-from", default="chat", help="mode whose dev answers go to eval/dev_answers.json")
     p.add_argument("--rescore", action="store_true", help="re-grade the saved report's SQL locally; no model calls")
+    p.add_argument("--dataset", choices=list(bird.DATASETS), default=None,
+                   help="BIRD's human-labelled dev questions instead of --set (download: uv run python -m src.bird)")
+    p.add_argument("--evidence", action="store_true", help="with --dataset: append BIRD's hint to each question")
     return p.parse_args(argv)
+
+
+def run_dataset(args: argparse.Namespace, api_key: str) -> None:
+    """BIRD questions, each run in a fresh session on its own database, scored like --set."""
+    items = bird.load(args.dataset)[: args.limit or None]
+    urls = {d: bird.db_url(d) for d in dict.fromkeys(i.db_id for i in items)}
+    tables = {d: load_tables(db.connect(u), docs_dir=bird.docs_dir(d)) for d, u in urls.items()}
+    gold, items = bird_gold(items, urls)
+    questions = [(i.db_id, Question(id=f"bird_{i.question_id}", question=bird.prompt(i, args.evidence), tier=i.tier,
+                                    gold_sql=i.sql, source=i.db_id)) for i in items]
+    modes = args.modes or ["baseline", *MODES]
+    records: list[Record] = []
+    for mode in modes:
+        cfg = Config(model=args.model, **MODE_SETTINGS[mode])
+        run = lambda dq, m=mode, cf=cfg: run_on(m, dq[1], cf, urls[dq[0]], tables[dq[0]], api_key, gold[dq[1].id])
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            done = list(pool.map(run, questions))
+        records += done
+        s = summarize(done, args.model)
+        by_db = {d: f"{sum(r.correct for r, (qd, _) in zip(done, questions) if qd == d)}/{sum(qd == d for qd, _ in questions)}"
+                 for d in urls}
+        print(f"{mode:13} {s.correct}/{s.total} ({s.accuracy:.0%})  P50 {s.p50_s:.2f}s  P95 {s.p95_s:.2f}s  "
+              f"${s.cost_per_query_usd:.6f}/query  tools {s.avg_tool_calls:.1f}  by tier {s.by_tier}"
+              + (f"  by db {by_db}" if len(urls) > 1 else ""))
+    name = args.dataset + ("-evidence" if args.evidence else "")
+    report = Report(model=args.model, question_set=name, run_date=date.today().isoformat(),
+                    summary={m: summarize([r for r in records if r.mode == m], args.model) for m in modes},
+                    records=records)
+    out = ROOT / "eval" / f"report_{name}.json"
+    out.write_text(report.model_dump_json(indent=1))
+    print(f"Wrote {out.relative_to(ROOT)}")
+
+
+def bird_gold(items: tuple[bird.BirdItem, ...], urls: dict[str, str]) -> tuple[dict[str, list[tuple]], tuple[bird.BirdItem, ...]]:
+    """Gold rows per question. A gold query that fails or times out is dropped, and the run says how many."""
+    gold: dict[str, list[tuple]] = {}
+    for i in items:
+        try:
+            gold[f"bird_{i.question_id}"] = gold_rows(db.connect(urls[i.db_id]), i.sql)
+        except db.QueryError as exc:
+            print(f"Skipping bird_{i.question_id} ({i.db_id}): its gold SQL fails: {exc}")
+    kept = tuple(i for i in items if f"bird_{i.question_id}" in gold)
+    if len(kept) < len(items):
+        print(f"Scoring {len(kept)} of {len(items)} questions")
+    return gold, kept
+
+
+def run_on(mode: str, q: Question, cfg: Config, url: str, tables: tuple[Table, ...], api_key: str, gold: list[tuple]) -> Record:
+    """One question in a fresh session on the database at url (run_one always uses the bundled database)."""
+    engine = db.connect(url)
+    turn = run_baseline(q.question, engine, cfg, api_key) if mode == "baseline" else make_session(cfg, engine, tables, api_key)(q.question, ())
+    return to_record(mode, q.id, q.tier, 0, turn, q.gold_sql, gold, cfg.model)
 
 
 def load_questions(name: str) -> list[Question]:
