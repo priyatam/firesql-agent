@@ -1,4 +1,4 @@
-"""Score a question with Fireworks System One, then pick chat or agent.
+"""Score a question with Fireworks System One, then pick chat, agent, or web.
 
 Rune never writes SQL. Chat completions against it return 400, so `decide` posts to
 /inference/v1/systemone. That is the only network call in this module.
@@ -20,10 +20,11 @@ SYSTEMONE_URL = "https://api.fireworks.ai/inference/v1/systemone"
 RUNE_MODEL = "accounts/fireworks/models/rune"
 CHAT_MODEL = "accounts/fireworks/models/glm-5p3-flash"
 HARD_MODEL = "accounts/fireworks/models/kimi-k3"
-INSTRUCTIONS = "How hard is this text-to-SQL question?"
+INSTRUCTIONS = "How hard is this question to answer with SQL on the database, or does it need the web?"
 EASY_TEXT = "one table, a filter, or a count"
 MEDIUM_TEXT = "a join, a grouping, or a follow-up"
 HARD_TEXT = "several joins, ambiguity, or an earlier result"
+WEB_TEXT = "not about the database: live or outside facts such as prices, news, or weather"
 # Same budget as chat completions. One try: a failure falls back to chat.
 TIMEOUT_S = 60.0
 RUNE_INPUT_USD_PER_MILLION = 0.042
@@ -35,6 +36,7 @@ PATHS = (
     ("easy", "chat", CHAT_MODEL),
     ("medium", "agent", CHAT_MODEL),
     ("hard", "agent", HARD_MODEL),
+    ("web", "web", CHAT_MODEL),  # no SQL and no agent: web.answer on the base model
 )
 
 
@@ -43,6 +45,7 @@ class Criteria(BaseModel):
     easy: str
     medium: str
     hard: str
+    web: str
 
 
 class ChoiceQuestion(BaseModel):
@@ -93,7 +96,7 @@ class Response(BaseModel):
 class Route(BaseModel):
     model_config = ConfigDict(frozen=True)
     difficulty: str
-    mode: Literal["chat", "agent"]
+    mode: Literal["chat", "agent", "web"]
     model: str
     confidence: float
     usage: Usage
@@ -108,13 +111,13 @@ def request_body(question: str) -> Request:
             difficulty=ChoiceQuestion(
                 type="choice",
                 instructions=INSTRUCTIONS,
-                criteria=Criteria(easy=EASY_TEXT, medium=MEDIUM_TEXT, hard=HARD_TEXT),
+                criteria=Criteria(easy=EASY_TEXT, medium=MEDIUM_TEXT, hard=HARD_TEXT, web=WEB_TEXT),
             )
         ),
     )
 
 
-def route_for(difficulty: str) -> tuple[Literal["chat", "agent"], str]:
+def route_for(difficulty: str) -> tuple[Literal["chat", "agent", "web"], str]:
     """The mode and model for a score. Unknown scores raise FireworksError."""
     for name, mode, model in PATHS:
         if name == difficulty:
@@ -179,7 +182,10 @@ def decide(question: str, api_key: str) -> Route:
 
 
 def question_config(cfg: Config, question: str, api_key: str) -> Config:
-    """Copy the route's mode and model onto `cfg`. Chat and agent configs are unchanged."""
+    """Copy the route's mode and model onto `cfg`. Chat and agent configs are unchanged.
+
+    A `web` route sets mode `web`: there is no SQL session, and the caller answers with web.answer.
+    """
     if cfg.mode != "routed":
         return cfg
     route = decide(question, api_key)

@@ -17,7 +17,7 @@ from rich.table import Table
 from rich.text import Text
 from sqlalchemy.engine import Engine
 
-from src import db
+from src import db, web
 from src.chat import DEFAULT_MODEL, MODES, Ask, Config, Turn, make_session
 from src.context import Table as SchemaTable
 from src.context import cache_path, load_tables, schema_key
@@ -33,6 +33,7 @@ HELP = """\
 Ask a question about the database in plain English, e.g. [italic]How many accounts are in the Prague region?[/]
 Follow-up questions build on the previous answer.
 Commands: [bold]:reset[/] forget the conversation · [bold]:help[/] · [bold]exit[/] / [bold]quit[/]"""
+WEB_HELP = "Questions about the outside world, such as prices or news, are answered from a web search (DuckDuckGo and other engines)."
 
 
 def main() -> None:
@@ -86,19 +87,29 @@ def main() -> None:
             continue
 
         try:
-            with console.status("Thinking..." if cfg.mode != "agent" else "Working: writing and testing the query..."):
+            with console.status("Thinking..." if cfg.mode != "agent" else "Working: writing and testing the query...") as status:
                 asking, turn_cfg = open_question(cfg, question, ask, engine, tables, api_key)
-                turn = asking(question, history)
+                if asking is None:  # routed to the web: no SQL and no agent
+                    status.update("Searching the web...")
+                    result = web.answer(question, cfg=turn_cfg, api_key=api_key)
+                else:
+                    result = asking(question, history)
         except FireworksError as exc:
             console.print(f"[red]Error talking to Fireworks:[/] {exc}")
+            continue
+        except web.WebSearchError as exc:
+            console.print(f"[red]{exc}[/]")
             continue
         except KeyboardInterrupt:
             console.print("\n[yellow]Cancelled.[/]")
             continue
 
-        console.print(render_turn(turn, turn_cfg.model))
-        if turn.ok:
-            history = (*history, turn)
+        if isinstance(result, web.WebTurn):  # web answers stay out of the SQL conversation
+            console.print(render_web_turn(result, turn_cfg.model))
+            continue
+        console.print(render_turn(result, turn_cfg.model))
+        if result.ok:
+            history = (*history, result)
 
     engine.dispose()
 
@@ -134,22 +145,48 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def open_question(
     cfg: Config, question: str, ask: Ask | None, engine: Engine, tables: tuple[SchemaTable, ...], api_key: str,
-) -> tuple[Ask, Config]:
+) -> tuple[Ask | None, Config]:
     """Reuse the startup session, or in routed mode score the question and open a new one.
 
     The caller still passes the conversation. A new agent has no Strands transcript, so it replays
     prior questions and SQL from that history; chat builds them into its messages either way.
+    A question scored `web` gets no session (None): the caller answers it with web.answer.
     """
     if cfg.mode != "routed":
         return ask, cfg
     routed = question_config(cfg, question, api_key)
+    if routed.mode == "web":
+        return None, routed
     return make_session(routed, engine, tables, api_key), routed
 
 
 def render_banner(cfg: Config, dialect: str, n_tables: int) -> RenderableType:
     title = Text.assemble(("FireSQL", "bold"), "  ·  ", (cfg.mode, "bold cyan"), " mode  ·  ",
                           (dialect, "bold"), f" ({n_tables} tables)  ·  ", (short_model(cfg.model), "bold"))
-    return Panel(Text.from_markup(HELP), title=title, title_align="left", border_style="cyan", expand=False)
+    help_text = f"{HELP}\n{WEB_HELP}" if cfg.mode == "routed" else HELP
+    return Panel(Text.from_markup(help_text), title=title, title_align="left", border_style="cyan", expand=False)
+
+
+def render_web_turn(turn: web.WebTurn, model: str) -> RenderableType:
+    stats = Text(format_web_stats(turn, model), style="dim")
+    if turn.error:
+        return Group(Text(), Text(f"Error: {turn.error}", style="red"), stats)
+    sources = Text("\n").join(
+        Text.assemble((f"[{n}] ", "dim"), r.title or r.url, (f"  {r.url}", "dim")) for n, r in enumerate(turn.sources, 1)
+    )
+    answer = Panel(Text(turn.answer), title="Web answer", title_align="left", border_style="dim", expand=False)
+    return Group(Text(), answer, sources, stats)
+
+
+def format_web_stats(turn: web.WebTurn, model: str) -> str:
+    u = turn.usage
+    cached = f", {u.cached_tokens:,} cached" if u.cached_tokens else ""
+    n = len(turn.sources)
+    return (
+        f"{turn.total_s:.2f}s total: search {turn.search_s:.2f}s, model {turn.llm_s:.2f}s · "
+        f"{u.prompt_tokens:,} in{cached} / {u.completion_tokens:,} out tokens · "
+        f"{n} source{'s' if n != 1 else ''} · {short_model(model)}"
+    )
 
 
 def render_turn(turn: Turn, model: str) -> RenderableType:

@@ -72,6 +72,7 @@ MODE_SETTINGS: dict[str, dict[str, Any]] = {
 }
 FOLLOWUP_MODES = ["chat", "agent", "agent-no-rows", "routed"]
 BASELINE_PROMPT = "Convert this question to SQL:\n{question}"
+WEB_MISROUTE = "routed to web search instead of SQL"
 ORDER_BY = re.compile(r"\border\s+by\b", re.IGNORECASE)
 PARENS = re.compile(r"\([^()]*\)")
 QUERIES_PER_DAY = 30_000
@@ -404,7 +405,8 @@ def run_one(mode: str, q: Question, cfg: Config, tables: tuple[Table, ...], api_
         turn = run_baseline(q.question, engine, cfg, api_key)
         return to_record(mode, q.id, q.tier, 0, turn, q.gold_sql, gold, cfg.model)
     turn_cfg = question_config(cfg, q.question, api_key)
-    turn = make_session(turn_cfg, engine, tables, api_key)(q.question, ())
+    ask = misrouted if turn_cfg.mode == "web" else make_session(turn_cfg, engine, tables, api_key)
+    turn = ask(q.question, ())
     return to_record(mode, q.id, q.tier, 0, turn, q.gold_sql, gold, turn_cfg.model)
 
 
@@ -423,11 +425,16 @@ def run_conversation(mode: str, conv: Conversation, cfg: Config, tables: tuple[T
         turn_cfg = cfg
         if cfg.mode == "routed":
             turn_cfg = question_config(cfg, t.question, api_key)
-            ask = make_session(turn_cfg, engine, tables, api_key)
+            ask = misrouted if turn_cfg.mode == "web" else make_session(turn_cfg, engine, tables, api_key)
         turn = ask(t.question, history)
         history = (*history, turn)
         records.append(to_record(mode, f"{conv.id}.{n}", conv.tier, n, turn, t.gold_sql, gold[f"{conv.id}.{n}"], turn_cfg.model))
     return records
+
+
+def misrouted(question: str, history: tuple[Turn, ...] = ()) -> Turn:
+    """Routed mode sent a database question to the web. Every eval question is about the data, so it scores wrong."""
+    return Turn(question=question, sql="", error=WEB_MISROUTE)
 
 
 def to_record(mode: str, qid: str, tier: int, n: int, turn: Turn, gold_sql: str, gold: list[tuple], model: str) -> Record:

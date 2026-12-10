@@ -30,3 +30,23 @@ def test_declined_turn_renders_as_a_note_without_sql():
     console.print(render_turn(Turn(question="zz", sql="", error=f"{NOT_A_QUESTION}: gibberish", declined=True), "m"))
     out = console.export_text()
     assert NOT_A_QUESTION in out and "SQL" not in out.split("\n")[1] and "Error:" not in out
+
+
+def test_web_turn_shows_answer_sources_and_stats():
+    from src.cli import render_banner, render_web_turn
+    from src.chat import Config
+    from src.fireworks import Usage
+    from src.web import SearchResult, WebTurn
+
+    turn = WebTurn(question="nvidia price", answer="NVDA closed at $1 on Dec 9, per result 1.",
+                   sources=(SearchResult(title="NVDA quote", url="https://example.com/nvda", snippet="..."),),
+                   usage=Usage(prompt_tokens=900, completion_tokens=40), search_s=0.8, llm_s=0.6, total_s=1.5)
+    out = text(render_web_turn(turn, "a/b/glm"))
+    assert "Web answer" in out and "NVDA closed at $1" in out and "[1] NVDA quote" in out and "https://example.com/nvda" in out
+    assert "1.50s total: search 0.80s, model 0.60s" in out and "1 source ·" in out and "glm" in out and "SQL" not in out
+
+    failed = text(render_web_turn(WebTurn(question="q", error="The web search found nothing"), "m"))
+    assert "Error: The web search found nothing" in failed
+
+    assert "DuckDuckGo" in text(render_banner(Config(mode="routed"), "sqlite", 8))
+    assert "DuckDuckGo" not in text(render_banner(Config(mode="chat"), "sqlite", 8))

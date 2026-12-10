@@ -20,7 +20,7 @@ At startup, `context.py` builds a full briefing of every table and column, the c
 
 ### Routed mode
 
-`decider.py` scores each question with Fireworks System One (`accounts/fireworks/models/rune`) before any SQL is written. Rune never writes SQL, and chat completions against it return 400, so the score is a `POST` to `/inference/v1/systemone`. Easy questions go to chat on `glm-5p3-flash`, medium ones to the agent on the same model, and hard ones to the agent on `kimi-k3`. The CLI and the eval call `decide`, copy `mode` and `model` onto `Config`, then `make_session`, once per question. A session opened at startup would ignore that score. If System One raises `FireworksError`, the question goes to chat on `glm-5p3-flash`. The request, the paths and the router cost are in [decider.md](decider.md). This mode is not measured yet.
+`decider.py` scores each question with Fireworks System One (`accounts/fireworks/models/rune`) before any SQL is written. Rune never writes SQL, and chat completions against it return 400, so the score is a `POST` to `/inference/v1/systemone`. Easy questions go to chat on `glm-5p3-flash`, medium ones to the agent on the same model, and hard ones to the agent on `kimi-k3`. The CLI and the eval call `decide`, copy `mode` and `model` onto `Config`, then `make_session`, once per question. A session opened at startup would ignore that score. If System One raises `FireworksError`, the question goes to chat on `glm-5p3-flash`. Questions scored `web` skip SQL and the agent: `web.py` runs a DuckDuckGo search and answers from the top results with one call on `glm-5p3-flash`, citing its sources. The request, the paths and the router cost are in [decider.md](decider.md). This mode is not measured yet.
 
 **Design decisions:**
 
@@ -45,7 +45,7 @@ Everything runs on [Fireworks AI](https://fireworks.ai) serverless inference, th
 3. **Prompt caching:** the briefing is a fixed prefix, and an `x-session-affinity` header per database and mode keeps parallel sessions on one warm replica. 96–97% of input tokens are served from cache at a fifth of the input price.
 4. **Golden set:** `src/eval/golden.py` used `kimi-k3` ($3 / $15 per 1M) as the teacher to write 289 questions and two or three SQL samples each; it cost about $11. The default teacher is now `glm-5p3-flash`.
 5. **Evals:** a full run of every mode on all three sets is about 1,000 calls and costs about $0.15. At 8 parallel workers the agent's extra requests hit serverless throttling bursts, so the agent runs with 4.
-6. **Router:** `accounts/fireworks/models/rune` on `POST /inference/v1/systemone` ($0.042 input, $0.0084 cached, $0 output per 1M). Output tokens are 0. It only scores difficulty. `decider.decide` is the client, because chat completions against rune return 400. About 120 uncached input tokens a question is about $0.15 a day at 30,000 questions, router only.
+6. **Router:** `accounts/fireworks/models/rune` on `POST /inference/v1/systemone` ($0.042 input, $0.0084 cached, $0 output per 1M). Output tokens are 0. It only scores difficulty, or `web` for questions that are not about the database. `decider.decide` is the client, because chat completions against rune return 400. About 120 uncached input tokens a question is about $0.15 a day at 30,000 questions, router only.
 7. **Next on Fireworks:** a dedicated deployment if the P95 needs to hold under load, and LoRA fine-tuning (see [Appendix A](#appendix-a-fine-tuning-roadmap)).
 
 ## Evaluation

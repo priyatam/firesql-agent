@@ -80,11 +80,12 @@ def test_request_body_is_one_difficulty_question():
         "questions": {
             "difficulty": {
                 "type": "choice",
-                "instructions": "How hard is this text-to-SQL question?",
+                "instructions": "How hard is this question to answer with SQL on the database, or does it need the web?",
                 "criteria": {
                     "easy": "one table, a filter, or a count",
                     "medium": "a join, a grouping, or a follow-up",
                     "hard": "several joins, ambiguity, or an earlier result",
+                    "web": "not about the database: live or outside facts such as prices, news, or weather",
                 },
             }
         },
@@ -95,6 +96,7 @@ def test_route_for_maps_each_score():
     assert route_for("easy") == ("chat", CHAT_MODEL)
     assert route_for("medium") == ("agent", CHAT_MODEL)
     assert route_for("hard") == ("agent", HARD_MODEL)
+    assert route_for("web") == ("web", CHAT_MODEL)
     with pytest.raises(FireworksError, match="impossible"):
         route_for("impossible")
 
@@ -308,3 +310,42 @@ def test_eval_routed_decides_before_each_session(monkeypatch):
     assert order[0] == "connect" and order[1] == ("session", "agent", CHAT_MODEL)
     assert [step[0] for step in order if isinstance(step, tuple) and step[0] == "session"] == ["session"]
     assert ("ask", "join them", 1) in order
+
+
+def test_web_route_opens_no_session_and_make_session_rejects_web(monkeypatch):
+    from src.cli import open_question
+
+    def fake_decide(question, api_key):
+        return Route(difficulty="web", mode="web", model=CHAT_MODEL, confidence=0.9, usage=Usage())
+
+    def no_session(*args):
+        raise AssertionError("a web question must not open a SQL session")
+
+    monkeypatch.setattr("src.decider.decide", fake_decide)
+    monkeypatch.setattr("src.cli.make_session", no_session)
+    session, turn_cfg = open_question(Config(mode="routed"), "nvidia stock price", None, None, (), "k")
+    assert session is None and turn_cfg.mode == "web" and turn_cfg.model == CHAT_MODEL
+    with pytest.raises(ValueError, match="web"):
+        make_session(Config(mode="web"), None, (), "k")
+
+
+def test_eval_scores_a_web_route_as_wrong_without_a_session(monkeypatch):
+    import src.eval as ev
+    from src.eval import WEB_MISROUTE, Conversation, FollowupTurn, Question, run_conversation, run_one
+
+    def fake_decide(question, api_key):
+        return Route(difficulty="web", mode="web", model=CHAT_MODEL, confidence=0.6, usage=Usage())
+
+    def no_session(*args):
+        raise AssertionError("a web route must not open a SQL session")
+
+    monkeypatch.setattr(ev.db, "connect", lambda: object())
+    monkeypatch.setattr("src.decider.decide", fake_decide)
+    monkeypatch.setattr(ev, "make_session", no_session)
+
+    record = run_one("routed", Question(id="q1", question="count", tier=1, gold_sql="SELECT 1"), Config(mode="routed"), (), "k", [(1,)])
+    assert not record.correct and record.error == WEB_MISROUTE and record.sql == ""
+
+    conv = Conversation(id="c", tier=2, turns=(FollowupTurn(question="count", gold_sql="SELECT 1"),))
+    records = run_conversation("routed", conv, Config(mode="routed"), (), "k", {"c.1": [(1,)]})
+    assert [(r.correct, r.error) for r in records] == [(False, WEB_MISROUTE)]

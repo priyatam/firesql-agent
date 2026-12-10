@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
+    "ddgs>=9.16.1",
     "psycopg[binary]>=3.2",
     "pydantic",
     "pymysql>=1.1",

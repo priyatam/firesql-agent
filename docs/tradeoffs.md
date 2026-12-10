@@ -56,6 +56,8 @@ The pipeline is plain functions with frozen Pydantic models, so each stage can b
 >
 > **Routed (not measured):** the router now scores first, instead of trying chat and escalating. Easy goes to chat on glm-5p3-flash, medium to the agent on the same model, hard to the agent on kimi-k3. A Fireworks error uses chat on glm-5p3-flash. The router is about $0.15 a day at 30,000 questions (about 120 uncached input tokens at $0.042 per 1M, $0 output). That is not included in the SQL costs above. No paid eval was run.
 >
+> **Web route (not measured):** the same System One score now has a fourth choice, `web`, for questions that are not about the database (prices, news, weather). Those skip SQL and the agent: a DuckDuckGo search, then one `glm-5p3-flash` call that answers from the top 5 results. Putting it in the existing score adds no model call to SQL questions. The risks: the instructions changed to mention the web, so difficulty scores may shift; a database question scored `web` gets no SQL (the eval counts it wrong); and search snippets can lag live prices, so the prompt asks for the source and date. Search failures are shown, not hidden.
+>
 > **Update when:** a routed eval is run, or the agent's prompt changes (for example a "no unstated filters" rule).
 
 ## 4. What are the trade-offs between open-source and proprietary models for this use case?
