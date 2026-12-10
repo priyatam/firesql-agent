@@ -143,11 +143,11 @@ The eval clears the answer cache between modes, so a routed question does not re
 | bird-100 (100) | Routed | 63/100 (63%) | 2.16s | 3.52s | $0.007514 | $225.41 |
 | bird-1000 (999 scored) | Chat | 577/999 (58%) | 0.71s | 1.56s | $0.000288 | $8.65 |
 | bird-1000 (999 scored) | Agent | 500/999 (50%) | 0.64s | 1.97s | $0.000223 | $6.69 |
-| bird-1000 (999 scored) | Routed | not finished | | | | |
+| bird-1000 (999 scored) | Routed | 519/999 (52%) | 1.42s | 4.35s | $0.005745 | $172.34 |
 
 All three modes missed dev q_008, counting owners by the client's district where the answer key uses the account's. Follow-up chat and agent were 15/15 conversations. Routed follow-ups were 15/15, 13/15, 9/15, 0/1 by turn and 7/15 conversations, with one `ask_user` stop. bird-1000 dropped `bird_701` (`codebase_community`) because its gold SQL exceeded 60s, the same skip as the earlier BIRD run.
 
-bird-100 chat and agent are the harness lines from that run. `run_dataset` then replaced `eval/report_bird-100.json`, so the saved file holds the routed records only. bird-1000 chat and agent are in `eval/report_bird-1000.json`. Routed on bird-1000 ran until Fireworks returned HTTP 412 and suspended the account for the monthly spending limit. The harness writes a dataset report only after the mode finishes, so there is no partial routed score.
+bird-100 chat and agent are the harness lines from that run. `run_dataset` then replaced `eval/report_bird-100.json`, so the saved file holds the routed records only. bird-1000 chat, agent, and routed are in `eval/report_bird-1000.json`. Routed on bird-1000 was rerun at 2 workers after Fireworks credits were added: 519/999, above the agent's 500/999 and below chat's 577/999, at a 1.42s P50, a 4.35s P95, and $0.005745 a query ($172.34 a day).
 
 One CLI question in each mode, on the bundled database: "How many bank accounts are located in the Prague region?"
 
@@ -178,6 +178,6 @@ uv run python -m src.eval --set dev        # 10 given questions → eval/report_
 | 0.2 | Agent + previous result's rows in follow-ups | — | 93% (89% without rows) | 1.76s | — |
 | 0.2 | Optimized agent loop: full briefing cached, test once, no unasked filters | **90%** | **100%** | 1.80s | $9.09 |
 | 0.3 | Any SQL database via SQLAlchemy (`--db-url`), rich CLI; rerun of every set (chat / agent). Dev on PostgreSQL: 9/10 in both | 86% / **90%** | 96% / **100%** | 0.98s / 1.85s | $3.64 / $8.56 |
-| fast-forward | Merge routed mode, schema tools, the answer cache, question budgets, and the BIRD runner. Chat / agent / routed. bird-1000 routed did not finish | 90% / 86.5% / 88% | 100% / 100% / 80% | 0.65s / 0.54s / 0.67s | $3.64 / $4.29 / $128.65 |
+| fast-forward | Merge routed mode, schema tools, the answer cache, question budgets, and the BIRD runner. Chat / agent / routed. bird-1000 routed 519/999 | 90% / 86.5% / 88% | 100% / 100% / 80% | 0.65s / 0.54s / 0.67s | $3.64 / $4.29 / $128.65 |
 
 Chat was scored on the golden and follow-up sets after they were built in 0.2. Follow-up scores use the corrected grader, where an `ORDER BY` inside a subquery no longer makes row order count.

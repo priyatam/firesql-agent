@@ -56,7 +56,7 @@ The pipeline is plain functions with frozen Pydantic models, so each stage can b
 >
 > **Measured (fast-forward merge, 2026-12-10), 200 golden questions:** chat 180/200 (90%), P50 0.65s, $0.000121 a query. Agent 173/200 (86.5%), P50 0.54s, $0.000143. Routed 176/200 (88%), P50 0.67s, P95 2.81s, $0.004288 a query (about $129 a day). Easy goes to chat on glm-5p3-flash, medium to the agent on the same model, hard to the agent on kimi-k3. A Fireworks error uses chat on glm-5p3-flash. The router is about $0.15 a day at 30,000 questions and sits outside the SQL costs above. Follow-ups were 37/46 for routed, against 46/46 for chat and agent. See [reports.md](reports.md#scorecard-fast-forward-merge).
 >
-> **Update when:** the agent's prompt changes (for example a "no unstated filters" rule), or bird-1000 routed is run after the Fireworks account is restored.
+> **Update when:** the agent's prompt changes (for example a "no unstated filters" rule).
 
 ## 4. What are the trade-offs between open-source and proprietary models for this use case?
 
@@ -108,7 +108,7 @@ Routed mode is model choice per question. System One picks the path; the score i
 >
 > **Routed (fast-forward merge, 2026-12-10):** golden chat 90% / agent 86.5% / routed 88%, P50 0.65s / 0.54s / 0.67s, cost per day $3.64 / $4.29 / $128.65. The routed P95 was 2.81s. See [reports.md](reports.md#scorecard-fast-forward-merge).
 >
-> **Update when:** a dedicated deployment replaces serverless, or bird-1000 routed is run after the Fireworks account is restored.
+> **Update when:** a dedicated deployment replaces serverless.
 
 ## 7. How would you approach post-training (fine-tuning) to improve the model for this database over time? What data would you need, and when does it beat prompt or retrieval changes?
 
