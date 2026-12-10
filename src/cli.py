@@ -134,7 +134,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def open_question(
     cfg: Config, question: str, ask: Ask | None, engine: Engine, tables: tuple[SchemaTable, ...], api_key: str,
 ) -> tuple[Ask, Config]:
-    """Reuse the startup session, or in routed mode score the question and open a new one."""
+    """Reuse the startup session, or in routed mode score the question and open a new one.
+
+    The caller still passes the conversation. A new agent has no Strands transcript, so it replays
+    prior questions and SQL from that history; chat builds them into its messages either way.
+    """
     if cfg.mode != "routed":
         return ask, cfg
     routed = question_config(cfg, question, api_key)

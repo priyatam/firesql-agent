@@ -73,7 +73,7 @@ Most text-to-SQL failures (hallucinated names, wrong joins) come from missing co
 
 ## 5. How should the CLI handle follow-up questions and conversation context?
 
-**Today:** chat mode sends the last 3 **successful** turns as question/SQL pairs, without result rows; failed turns are dropped. Agent mode keeps its whole conversation, and each follow-up also carries the previous result's rows (up to 10, `Config.history_rows`). `:reset` clears the history in both modes.
+**Today:** chat mode sends the last 3 **successful** turns as question/SQL pairs, without result rows; failed turns are dropped. Agent mode keeps its whole conversation in the Strands session, and each follow-up also carries the previous result's rows (up to 10, `Config.history_rows`). Routed mode opens a new session per turn, so an agent route has no Strands transcript: it replays those successful questions and SQL from `history`, then adds the same previous rows. `:reset` clears the history in every mode.
 
 | Option | Pro | Con |
 |---|---|---|
@@ -82,7 +82,7 @@ Most text-to-SQL failures (hallucinated names, wrong joins) come from missing co
 | **Include result rows (agent)** | Allows "which of those…" questions | Large prompts, higher latency, sensitive data in the prompt |
 | Summarized memory | Long sessions | An extra call, and lossy |
 
-Only the previous result's rows are added, capped at 10. Earlier results are already in the agent's conversation. That keeps prompts small; the cost is that a user can't point at row 15 of a long result.
+Only the previous result's rows are added on top of a live agent session, capped at 10. Earlier questions and SQL are already in that session. A new agent session (every routed turn) does not have them, so they are copied from `history` first; failed turns are still dropped. That keeps a continued agent prompt small; the cost is that a user can't point at row 15 of a long result.
 
 > **Measured (v0.2), 15 follow-up conversations (46 turns):** chat 96% (44/46), agent with result rows 93% (43/46), agent without rows 89% (41/46). Rows fixed the "the third one" conversation, where the agent without rows picked the wrong district. In conversations the agent averages about 2 tool calls per turn, against 3.1 on one-off questions, because it reuses its earlier schema lookups. Its cost per turn is $0.00021 against $0.00017 for chat, a 1.3× gap instead of 2×. Chat does well because its SQL history already says which rows the user saw, as long as the query can be rerun.
 >

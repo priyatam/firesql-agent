@@ -9,7 +9,8 @@ Modes compared:
 
 The followup set is multi-turn: each conversation runs in one session, with the model's own earlier
 turns as history (as in the CLI), and every turn is scored. Routed mode opens a new session per turn
-so the score can change the path. The baseline has no history, so it skips it.
+so the score can change the path; a fresh agent replays prior questions and SQL from that history.
+The baseline has no history, so it skips it.
 
 A prediction is correct when its rows match the gold query's rows (execution accuracy, as in BIRD).
 Writes eval/report_<set>.json; with the dev set, also eval/dev_answers.json.
@@ -298,6 +299,7 @@ def run_conversation(mode: str, conv: Conversation, cfg: Config, tables: tuple[T
     """Every turn of one conversation, with the model's own earlier turns as history.
 
     Chat and agent keep one session. Routed mode scores each turn, then opens a session for that path.
+    The new agent has no Strands transcript, so it replays prior questions and SQL from `history`.
     """
     records: list[Record] = []
     history: tuple[Turn, ...] = ()
