@@ -165,18 +165,44 @@ def usage_snapshot(agent: Agent) -> AgentUsage:
     )
 
 
-def followup_prompt(question: str, history: tuple[Turn, ...], max_rows: int) -> str:
-    """The question, preceded by the previous answer's rows, so a follow-up can refer to results ("the third one").
+def earlier_sql(history: tuple[Turn, ...]) -> str:
+    """Successful earlier questions and the SQL that answered them, oldest first. Failed turns are left out."""
+    turns = [turn for turn in history if turn.ok and turn.sql.strip()]
+    if not turns:
+        return ""
+    lines = [f"Question: {turn.question}\nSQL: {turn.sql}" for turn in turns]
+    return "Earlier questions and SQL:\n" + "\n\n".join(lines)
 
-    The agent already remembers earlier questions and its SQL; only the rows this module ran are new to it.
-    """
+
+def previous_result(history: tuple[Turn, ...], max_rows: int) -> str:
+    """Rows of the last answer, so a follow-up can refer to them ("the third one"). Empty when they would not help."""
     last = history[-1] if history else None
     if max_rows <= 0 or last is None or not last.ok:
-        return question
+        return ""
     shown = last.rows[:max_rows]
     more = f" (first {len(shown)} of {len(last.rows)} rows)" if len(last.rows) > len(shown) else ""
     table = "\n".join([" | ".join(last.columns), *(" | ".join(map(str, r)) for r in shown)])
-    return f"Result of the previous query{more}:\n{table}\n\nQuestion: {question}"
+    return f"Result of the previous query{more}:\n{table}"
+
+
+def followup_prompt(question: str, history: tuple[Turn, ...], max_rows: int, *, remembered: bool) -> str:
+    """The question, plus the context this session does not already have.
+
+    `remembered` is true when this Strands agent already ran the earlier turns: only the previous
+    result's rows are added. Routed mode opens a new agent per turn, so `remembered` is false and
+    the earlier questions and SQL are replayed from `history` first. Chat replays that SQL in its own messages.
+    """
+    parts = []
+    if not remembered:
+        sql = earlier_sql(history)
+        if sql:
+            parts.append(sql)
+    rows = previous_result(history, max_rows)
+    if rows:
+        parts.append(rows)
+    if not parts:
+        return question
+    return "\n\n".join(parts) + f"\n\nQuestion: {question}"
 
 
 def answer_with_agent(
@@ -195,7 +221,9 @@ def answer_with_agent(
     invoke = call or (lambda a, q: a(q, structured_output_model=SQLReply, limits=limits))
     sql, error, declined = "", None, None
     try:
-        result = invoke(agent, shown + followup_prompt(question, history, cfg.history_rows))
+        result = invoke(agent, shown + followup_prompt(
+            question, history, cfg.history_rows, remembered=bool(agent.messages),
+        ))
         reply = result.structured_output
         if not isinstance(reply, SQLReply):
             raise ReplyError("the agent finished without a final query")
