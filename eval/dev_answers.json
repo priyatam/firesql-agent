@@ -24,19 +24,19 @@
     "answer": "COUNT(DISTINCT d.client_id) = 554"
   },
   "q_007": {
-    "sql": "SELECT SUM(amount) FROM trans WHERE account_id = 1 AND strftime('%Y', date) = '1997'",
+    "sql": "SELECT SUM(amount) FROM trans WHERE account_id = 1 AND date >= '1997-01-01' AND date <= '1997-12-31'",
     "answer": "SUM(amount) = 96418"
   },
   "q_008": {
-    "sql": "SELECT d.A2 AS district_name, COUNT(DISTINCT c.client_id) AS owner_count FROM district d JOIN account a ON a.district_id = d.district_id JOIN disp dp ON dp.account_id = a.account_id AND dp.type = 'OWNER' JOIN client c ON c.client_id = dp.client_id WHERE d.A3 = 'south Moravia' GROUP BY d.A2 ORDER BY owner_count DESC",
-    "answer": "14 rows: district_name=Brno - mesto, owner_count=128; district_name=Zlin, owner_count=92; district_name=Kromeriz, owner_count=57; district_name=Zdar nad Sazavou, owner_count=53; district_name=Brno - venkov, owner_count=53 ..."
+    "sql": "SELECT d.A2 AS district_name, COUNT(DISTINCT cl.client_id) AS owner_count FROM district d JOIN client cl ON cl.district_id = d.district_id JOIN disp dp ON dp.client_id = cl.client_id AND dp.type = 'OWNER' WHERE d.A3 = 'south Moravia' GROUP BY d.A2 ORDER BY owner_count DESC",
+    "answer": "14 rows: district_name=Brno - mesto, owner_count=133; district_name=Zlin, owner_count=90; district_name=Kromeriz, owner_count=55; district_name=Zdar nad Sazavou, owner_count=52; district_name=Prostejov, owner_count=50 ..."
   },
   "q_009": {
     "sql": "SELECT c.client_id, c.gender, SUM(l.amount) AS total_loan_amount FROM client c JOIN disp d ON d.client_id = c.client_id AND d.type = 'OWNER' JOIN loan l ON l.account_id = d.account_id GROUP BY c.client_id, c.gender ORDER BY total_loan_amount DESC LIMIT 5",
     "answer": "5 rows: client_id=9340, gender=M, total_loan_amount=590820; client_id=10997, gender=F, total_loan_amount=566640; client_id=2823, gender=F, total_loan_amount=541200; client_id=981, gender=M, total_loan_amount=538500; client_id=3546, gender=M, total_loan_amount=504000"
   },
   "q_010": {
-    "sql": "SELECT COUNT(DISTINCT l.loan_id) FROM loan l JOIN account a ON l.account_id = a.account_id JOIN disp d ON d.account_id = a.account_id AND d.type = 'OWNER' JOIN client c ON c.client_id = d.client_id JOIN district di ON di.district_id = c.district_id WHERE l.status = 'C' AND c.gender = 'M' AND di.A3 = 'north Bohemia'",
+    "sql": "SELECT COUNT(DISTINCT l.loan_id) FROM loan l JOIN account a ON l.account_id = a.account_id JOIN disp d ON d.account_id = a.account_id AND d.type = 'OWNER' JOIN client c ON c.client_id = d.client_id AND c.gender = 'M' JOIN district di ON di.district_id = c.district_id WHERE l.status = 'C' AND di.A3 = 'north Bohemia'",
     "answer": "COUNT(DISTINCT l.loan_id) = 18"
   }
 }

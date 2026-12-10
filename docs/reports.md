@@ -4,6 +4,8 @@
 
 Both grounded modes pass every target, and the naive one-line prompt fails because a model that never sees the schema invents it. The agent is the most accurate mode, and its lead is on the harder questions: 179 against 173 of 200 on the golden set, all of it on tier 2 and 3 (the two tie on tier 1), and every turn of every conversation on the follow-up set. Testing its query is what buys this: the agent without the previous result's rows also scored 46/46 on follow-ups. That accuracy costs about 2.4× as much as chat and 0.9s more at P50, still more than 12× under GPT-5.5. So chat stays the right choice for fast one-off lookups, and the agent for conversations and harder questions; a router that picks per question is the natural next step. The misses left are mostly ambiguous questions rather than invented schema: 16 golden questions defeat both modes, and on the dev question the agent missed, it counted owners by the client's district where the answer key uses the account's. The caveat is one run per mode: the 6-question gap is within what two runs of the same mode can differ by, and the golden set's answer key comes from a model.
 
+The fast-forward merge, which adds routed mode on top of the schema tools, the answer cache, the question budgets and the BIRD runner, is scored in [Scorecard (fast-forward merge)](#scorecard-fast-forward-merge).
+
 ## Success metrics
 
 Each mode is judged on five dimensions, each with a target for a usable interactive product.
@@ -119,6 +121,44 @@ The plan and reasoning are in [evals.md](evals.md#plan-raise-accuracy-before-fin
 
 **Our own sets with the shape rule** (no examples, as the CLI runs): golden chat 86% → 90%, agent 90% → 90%; follow-up chat 96% → 100%, agent 100%; dev chat 10/10, agent 9/10. No regressions.
 
+## Scorecard (fast-forward merge)
+
+Measured on 2026-12-10 (Pacific) after merging `origin/decider`, `origin/cursor/future-items-d816`, and `origin/bird-dataset` onto `origin/main`. The tree has routed mode, the schema tools, the answer cache, the per-question budgets, the column-shape rule, and the BIRD runner. BIRD runs used `--dataset bird-100` and `--dataset bird-1000` with no hints and no worked examples, the same prompt the CLI uses. Model `glm-5p3-flash`, except where routed sends a question to `kimi-k3`. Costs are the SQL model's, from the harness. System One's own tokens are separate (about $0.15 a day at 30,000 scores) and are not in these figures.
+
+The eval clears the answer cache between modes, so a routed question does not replay SQL that chat or agent stored earlier in the same process. Dev used the default 8 workers. Golden, follow-up, and bird-100 ran chat and agent at 4 workers and routed at 2, after an 8-worker golden pass returned HTTP 429 during routed. That first pass had already printed chat 182/200 (P50 0.61s, P95 1.11s, $0.000123) and agent 174/200 (P50 0.58s, P95 1.49s, $0.000145). The table is the completed rerun.
+
+| Set | Mode | Accuracy | P50 | P95 | Cost per query | Cost per day at 30k |
+|---|---|---|---|---|---|---|
+| Dev (10) | Chat | 9/10 (90%) | 0.69s | 0.88s | $0.000352 | $10.55 |
+| Dev (10) | Agent | 9/10 (90%) | 0.70s | 1.54s | $0.000396 | $11.87 |
+| Dev (10) | Routed | 9/10 (90%) | 0.65s | 2.76s | $0.004807 | $144.19 |
+| Golden (200) | Chat | 180/200 (90%) | 0.65s | 1.19s | $0.000121 | $3.64 |
+| Golden (200) | Agent | 173/200 (86.5%) | 0.54s | 1.29s | $0.000143 | $4.29 |
+| Golden (200) | Routed | 176/200 (88%) | 0.67s | 2.81s | $0.004288 | $128.65 |
+| Follow-up (46 turns) | Chat | 46/46 (100%) | 0.63s | 1.02s | $0.000122 | $3.65 |
+| Follow-up (46 turns) | Agent | 46/46 (100%) | 0.59s | 1.42s | $0.000159 | $4.77 |
+| Follow-up (46 turns) | Routed | 37/46 (80%) | 0.58s | 2.30s | $0.002047 | $61.40 |
+| bird-100 (100) | Chat | 64/100 (64%) | 0.66s | 1.31s | $0.000134 | $4.02 |
+| bird-100 (100) | Agent | 51/100 (51%) | 0.57s | 1.33s | $0.000154 | $4.62 |
+| bird-100 (100) | Routed | 63/100 (63%) | 2.16s | 3.52s | $0.007514 | $225.41 |
+| bird-1000 (999 scored) | Chat | 577/999 (58%) | 0.71s | 1.56s | $0.000288 | $8.65 |
+| bird-1000 (999 scored) | Agent | 500/999 (50%) | 0.64s | 1.97s | $0.000223 | $6.69 |
+| bird-1000 (999 scored) | Routed | not finished | | | | |
+
+All three modes missed dev q_008, counting owners by the client's district where the answer key uses the account's. Follow-up chat and agent were 15/15 conversations. Routed follow-ups were 15/15, 13/15, 9/15, 0/1 by turn and 7/15 conversations, with one `ask_user` stop. bird-1000 dropped `bird_701` (`codebase_community`) because its gold SQL exceeded 60s, the same skip as the earlier BIRD run.
+
+bird-100 chat and agent are the harness lines from that run. `run_dataset` then replaced `eval/report_bird-100.json`, so the saved file holds the routed records only. bird-1000 chat and agent are in `eval/report_bird-1000.json`. Routed on bird-1000 ran until Fireworks returned HTTP 412 and suspended the account for the monthly spending limit. The harness writes a dataset report only after the mode finishes, so there is no partial routed score.
+
+One CLI question in each mode, on the bundled database: "How many bank accounts are located in the Prague region?"
+
+| Mode | SQL | Rows | Stats |
+|---|---|---|---|
+| Chat | `SELECT COUNT(DISTINCT a.account_id) FROM account a JOIN district d ON a.district_id = d.district_id WHERE d.A3 = 'Prague'` | 554 | 0.52s total: model 0.52s, sql 0.00s · 2,488 in, 2,432 cached / 63 out · 1 attempt · rows · glm-5p3-flash |
+| Agent | `SELECT COUNT(*) FROM account a JOIN district d ON a.district_id=d.district_id WHERE d.A3='Prague'` | 554 | 1.42s total: model 1.42s, sql 0.00s · 3,579 in, 3,520 cached / 37 out · 1 model call, 1 tool call · rows · glm-5p3-flash |
+| Routed | same SQL as chat | 554 | 0.55s total: model 0.55s, sql 0.00s · 2,488 in, 2,432 cached / 63 out · 1 attempt · rows · glm-5p3-flash |
+
+Routed sent this question to chat on `glm-5p3-flash`.
+
 ## How it was run
 
 Latest run on 2026-11-25 with `glm-5p3-flash` on Fireworks serverless, on the v0.3 code; the whole rerun of all three sets cost about $0.16. Baseline and chat ran 8 questions in parallel and the agent 4, because at 8 the agent's extra requests hit throttling bursts (P95 44.6s; 2–5s when rerun one at a time).
@@ -138,5 +178,6 @@ uv run python -m src.eval --set dev        # 10 given questions → eval/report_
 | 0.2 | Agent + previous result's rows in follow-ups | — | 93% (89% without rows) | 1.76s | — |
 | 0.2 | Optimized agent loop: full briefing cached, test once, no unasked filters | **90%** | **100%** | 1.80s | $9.09 |
 | 0.3 | Any SQL database via SQLAlchemy (`--db-url`), rich CLI; rerun of every set (chat / agent). Dev on PostgreSQL: 9/10 in both | 86% / **90%** | 96% / **100%** | 0.98s / 1.85s | $3.64 / $8.56 |
+| fast-forward | Merge routed mode, schema tools, the answer cache, question budgets, and the BIRD runner. Chat / agent / routed. bird-1000 routed did not finish | 90% / 86.5% / 88% | 100% / 100% / 80% | 0.65s / 0.54s / 0.67s | $3.64 / $4.29 / $128.65 |
 
 Chat was scored on the golden and follow-up sets after they were built in 0.2. Follow-up scores use the corrected grader, where an `ORDER BY` inside a subquery no longer makes row order count.

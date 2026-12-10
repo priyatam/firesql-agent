@@ -279,10 +279,13 @@ def run_dataset(args: argparse.Namespace, api_key: str) -> None:
               f"${s.cost_per_query_usd:.6f}/query  tools {s.avg_tool_calls:.1f}  by tier {s.by_tier}"
               + (f"  by db {by_db}" if len(urls) > 1 else ""))
     name = args.dataset + ("-evidence" if args.evidence else "") + (f"-{args.tag}" if args.tag else "")
+    out = ROOT / "eval" / f"report_{name}.json"
+    if out.exists():  # a later mode keeps the modes already saved, as --set does
+        kept = [r for r in Report.model_validate_json(out.read_text()).records if r.mode not in modes]
+        records, modes = kept + records, list(dict.fromkeys([*(r.mode for r in kept), *modes]))
     report = Report(model=args.model, question_set=name, run_date=date.today().isoformat(),
                     summary={m: summarize([r for r in records if r.mode == m], args.model) for m in modes},
                     records=records)
-    out = ROOT / "eval" / f"report_{name}.json"
     out.write_text(report.model_dump_json(indent=1))
     print(f"Wrote {out.relative_to(ROOT)}")
 

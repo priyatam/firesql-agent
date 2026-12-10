@@ -20,7 +20,7 @@ At startup, `context.py` builds a full briefing of every table and column, the c
 
 ### Routed mode
 
-`decider.py` scores each question with Fireworks System One (`accounts/fireworks/models/rune`) before any SQL is written. Rune never writes SQL, and chat completions against it return 400, so the score is a `POST` to `/inference/v1/systemone`. Easy questions go to chat on `glm-5p3-flash`, medium ones to the agent on the same model, and hard ones to the agent on `kimi-k3`. The CLI and the eval call `decide`, copy `mode` and `model` onto `Config`, then `make_session`, once per question. A session opened at startup would ignore that score. If System One raises `FireworksError`, the question goes to chat on `glm-5p3-flash`. The request, the paths and the router cost are in [decider.md](decider.md). This mode is not measured yet.
+`decider.py` scores each question with Fireworks System One (`accounts/fireworks/models/rune`) before any SQL is written. Rune never writes SQL, and chat completions against it return 400, so the score is a `POST` to `/inference/v1/systemone`. Easy questions go to chat on `glm-5p3-flash`, medium ones to the agent on the same model, and hard ones to the agent on `kimi-k3`. The CLI and the eval call `decide`, copy `mode` and `model` onto `Config`, then `make_session`, once per question. A session opened at startup would ignore that score. If System One raises `FireworksError`, the question goes to chat on `glm-5p3-flash`. The request, the paths and the router cost are in [decider.md](decider.md). On the fast-forward merge (2026-12-10) routed scored 176/200 on the golden set (88%), between chat at 180/200 and the agent at 173/200, at a 0.67s P50 and about $129 a day. Hard questions on `kimi-k3` are what raise that cost. The tables are in [reports.md](reports.md#scorecard-fast-forward-merge).
 
 **Design decisions:**
 
@@ -161,6 +161,6 @@ Full numbers are in [reports.md](reports.md#bird-dev-set-human-labelled).
 
 **Router cost.** Published serverless price for Rune 26B-A4B: $0.042 per 1M input tokens, $0.0084 cached, $0 output. About 120 uncached input tokens per question means 30,000 decisions are about $0.15. That is the router only, not the SQL model.
 
-**How it gets proven.** The accuracy numbers above assume the Decider always rates questions correctly. They are not measured. A pilot run on the analysts' golden set measures how often it does, then compares accuracy, speed and cost against chat and agent before it ships.
+**Measured (fast-forward merge, 2026-12-10).** The estimate above assumed the score would put the extra spend on the questions that need it. On the golden set routed scored 176/200 (88%), chat 180/200 and the agent 173/200, at a 0.67s P50 and about $129 a day at 30,000 queries. That figure is the SQL model. Follow-ups were 37/46. bird-1000 routed did not finish: Fireworks suspended the account (HTTP 412) during that run. The tables are in [reports.md](reports.md#scorecard-fast-forward-merge).
 
 **How, in one line.** `routed` sits beside chat and agent. Each question calls `decide`, copies the route onto `Config`, then `make_session`. On `FireworksError` it uses chat on `glm-5p3-flash`, so a down score service still answers.
