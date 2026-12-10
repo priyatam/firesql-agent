@@ -126,3 +126,17 @@ The roadmap is also summarized in [solution.md](solution.md).
 > **Measured (v0.2):** the synthetic dataset exists: 200 questions in `eval/golden_questions.json`, from `src/golden.py`. `kimi-k3` wrote 289 questions without SQL. It then wrote SQL for each two or three times, and 275 questions agreed. 200 were kept, balanced across tiers. It cost about $11.27 at list prices. That was too much: `glm-5p3-flash` is now the default teacher, with a $2 cap. The same pipeline can produce SFT training pairs.
 >
 > **Update when:** an SFT run exists. Add its size, cost and accuracy change.
+
+## 8. When does a repeated question skip the model, and what stops a question that runs too long?
+
+**Today:** `make_session` keeps a process-wide answer cache. The key is the schema fingerprint (`schema_key`, the same one the briefing cache uses), the mode, and the question with case and whitespace folded. A hit re-runs the stored SQL and spends no model tokens. Follow-ups are not cached, because they depend on earlier rows. Chat and agent do not share entries. A schema change changes the fingerprint, so old entries are never read again.
+
+The same `Config` caps each question: `max_turns` model calls (8), `max_tokens` input plus output (200,000) and `max_seconds` wall time (120). The agent loop also stops on a repeated identical tool call, on `ask_user`, and when `run_sql` returns rows. The `Turn` carries `stop_reason` and a `trace` of tool, arguments, rows and milliseconds. The eval summary counts stop reasons, and each record keeps the trace.
+
+| Option | Pro | Con |
+|---|---|---|
+| Cache the rows | Fastest possible repeat | Stale the moment the data changes |
+| **Cache the SQL, re-run it (chosen)** | Repeats cost no tokens and the rows stay current | A slow query is still slow the second time |
+| No per-question token or time cap | One less thing to tune | One question can spend without a bound |
+
+> **Update when:** an eval run reports the cache hit rate, and how often a budget is what stopped the question.

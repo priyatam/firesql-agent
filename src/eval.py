@@ -43,6 +43,7 @@ from src.chat import (
     MODES,
     Config,
     ReplyError,
+    Step,
     Turn,
     guard_sql,
     make_session,
@@ -139,6 +140,8 @@ class Record(BaseModel):
     llm_s: float
     sql_s: float
     total_s: float
+    stop_reason: str = ""
+    trace: tuple[Step, ...] = ()
 
 
 class Summary(BaseModel):
@@ -159,6 +162,7 @@ class Summary(BaseModel):
     cost_per_day_usd: float
     by_turn: dict[str, str] = {}  # follow-up set: correct/total at each turn position
     conversations: str = ""  # follow-up set: conversations with every turn correct
+    stops: dict[str, int] = {}  # why questions stopped: rows, a budget, ask_user, cache, error
 
 
 class Report(BaseModel):
@@ -207,8 +211,9 @@ def main() -> None:
         records += done
         s = summarize(done, args.model)
         extra = f"  by turn {s.by_turn}  conversations {s.conversations}" if followup else ""
+        stops = f"  stops {s.stops}" if s.stops else ""
         print(f"{mode:13} {s.correct}/{s.total} ({s.accuracy:.0%})  P50 {s.p50_s:.2f}s  P95 {s.p95_s:.2f}s  "
-              f"${s.cost_per_query_usd:.6f}/query  tools {s.avg_tool_calls:.1f}{extra}")
+              f"${s.cost_per_query_usd:.6f}/query  tools {s.avg_tool_calls:.1f}{extra}{stops}")
 
     out = ROOT / "eval" / f"report_{args.set}.json"
     if out.exists():  # rerunning some modes keeps the other modes' saved results
@@ -433,6 +438,7 @@ def to_record(mode: str, qid: str, tier: int, n: int, turn: Turn, gold_sql: str,
         prompt_tokens=turn.usage.prompt_tokens, cached_tokens=turn.usage.cached_tokens,
         completion_tokens=turn.usage.completion_tokens, cost_usd=cost(turn, model),
         llm_s=round(turn.llm_s, 3), sql_s=round(turn.sql_s, 3), total_s=round(turn.total_s, 3),
+        stop_reason=turn.stop_reason, trace=turn.trace,
     )
 
 
@@ -507,6 +513,8 @@ def cost(turn: Turn, model: str) -> float:
 
 
 def summarize_rows(turn: Turn) -> str:
+    if turn.clarification:
+        return turn.clarification
     if turn.error:
         return f"Error: {turn.error}"
     if not turn.rows:
@@ -537,12 +545,21 @@ def summarize(recs: list[Record], model: str) -> Summary:
         cost_per_day_usd=round(per_query * QUERIES_PER_DAY, 2),
         by_turn=_by_turn(recs),
         conversations=_conversations(recs),
+        stops=_stops(recs),
     )
 
 
 def _by_turn(recs: list[Record]) -> dict[str, str]:
     turns = sorted({r.turn for r in recs if r.turn})
     return {str(t): f"{sum(r.correct for r in recs if r.turn == t)}/{sum(r.turn == t for r in recs)}" for t in turns}
+
+
+def _stops(recs: list[Record]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for rec in recs:
+        if rec.stop_reason:
+            counts[rec.stop_reason] = counts.get(rec.stop_reason, 0) + 1
+    return counts
 
 
 def _conversations(recs: list[Record]) -> str:

@@ -144,6 +144,13 @@ def query(engine: Engine, sql: str | sa.Executable, *, timeout_s: float, max_row
     return columns, tuple(tuple(r) for r in rows[:max_rows]), len(rows) > max_rows
 
 
+def explain(engine: Engine, sql: str, *, timeout_s: float) -> tuple[tuple[str, ...], tuple[tuple, ...]]:
+    """The planner's steps for one read-only statement. `sql` is already a single SELECT."""
+    prefix = "EXPLAIN QUERY PLAN " if dialect(engine) == "sqlite" else "EXPLAIN "
+    columns, rows, _ = query(engine, prefix + sql, timeout_s=timeout_s, max_rows=200)
+    return columns, rows
+
+
 def top_values(engine: Engine, table: str, column: str, *, schema: str | None = None, limit: int = 20,
                timeout_s: float) -> tuple[tuple[Any, int], ...]:
     """The most common distinct values of one column with their counts, most common first (limit capped at 100)."""

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -18,10 +19,12 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy.engine import Engine
 
 from src import db, examples, fireworks
-from src.context import Table, render_briefing
+from src.context import Table, render_briefing, schema_key
 from src.fireworks import Message, Usage
 
 DEFAULT_MODEL = "accounts/fireworks/models/glm-5p3-flash"
+MAX_QUESTION_TOKENS = 200_000  # input + output per question; above what one question uses today
+MAX_QUESTION_SECONDS = 120.0  # wall time per question; the SQL limit is 15s, and the agent may retry
 
 SYSTEM_PROMPT = """\
 You are a careful data analyst. Write ONE read-only SQLite query that answers the user's \
@@ -103,13 +106,26 @@ class Config(BaseModel):
     history_rows: int = 10  # agent mode: rows of the previous result shown with a follow-up (0 = none)
     max_rows: int = 1000
     sql_timeout_s: float = 15.0
-    max_turns: int = 8  # agent mode: model calls per question
+    max_turns: int = 8  # model calls per question
+    max_tokens: int = MAX_QUESTION_TOKENS  # input + output tokens per question
+    max_seconds: float = MAX_QUESTION_SECONDS  # wall time per question
     cache_key: str | None = None  # session affinity for the prompt cache; set per database by make_session
+    schema_fingerprint: str | None = None  # answer cache; set by make_session from schema_key
     dialect: str = "sqlite"  # the connected database; set by make_session
     examples_k: int = 0  # worked examples shown with each question (0 = none); see examples.py
     examples_path: str = ""  # their corpus, a JSON list in BIRD's format
     drafts: int = 1  # chat mode: write this many queries and return the result most of them agree on
     draft_temperature: float = 0.7  # randomness for every draft after the first
+
+
+class Step(BaseModel):
+    """One tool call: what ran, the arguments, how many rows it showed, and how long it took."""
+
+    model_config = ConfigDict(frozen=True)
+    tool: str
+    arguments: tuple[tuple[str, str], ...] = ()
+    rows: int = 0
+    milliseconds: float = 0.0
 
 
 class Turn(BaseModel):
@@ -124,13 +140,16 @@ class Turn(BaseModel):
     usage: Usage = Usage()
     tool_calls: int = 0  # agent mode only
     declined: bool = False  # the model judged the message not a question about the data
+    clarification: str = ""  # set when the agent asks the user instead of guessing
+    stop_reason: str = ""  # why this question stopped: rows, declined, ask_user, a budget, cache, error
+    trace: tuple[Step, ...] = ()
     llm_s: float = 0.0
     sql_s: float = 0.0
     total_s: float = 0.0
 
     @property
     def ok(self) -> bool:
-        return self.error is None
+        return self.error is None and not self.clarification
 
 
 def answer(
@@ -173,18 +192,24 @@ def answer(
             columns, rows, truncated = db.query(engine, sql, timeout_s=cfg.sql_timeout_s, max_rows=cfg.max_rows)
             return Turn(
                 question=question, sql=sql, columns=columns, rows=rows, truncated=truncated,
-                attempts=attempt, usage=usage, llm_s=llm_s,
+                attempts=attempt, usage=usage, llm_s=llm_s, stop_reason="rows" if rows else "answer",
                 sql_s=sql_s + time.perf_counter() - sql_start,
                 total_s=time.perf_counter() - start,
             )  # fmt: skip
         except (ReplyError, db.QueryError) as exc:
             sql_s += time.perf_counter() - sql_start
             error = str(exc)
+            spent = budget_reason(cfg, calls=attempt, tokens=_tokens(usage), elapsed_s=time.perf_counter() - start)
+            if spent:
+                return Turn(
+                    question=question, sql=sql, error=error, attempts=attempt, usage=usage, llm_s=llm_s,
+                    sql_s=sql_s, stop_reason=spent, total_s=time.perf_counter() - start,
+                )  # fmt: skip
             messages = [*messages, *repair_messages(completion.content, error)]
 
     return Turn(
         question=question, sql=sql, error=error, attempts=cfg.max_repairs + 1,
-        usage=usage, llm_s=llm_s, sql_s=sql_s, total_s=time.perf_counter() - start,
+        usage=usage, llm_s=llm_s, sql_s=sql_s, stop_reason="error", total_s=time.perf_counter() - start,
     )  # fmt: skip
 
 
@@ -210,13 +235,32 @@ def pick_majority(turns: list[Turn]) -> Turn:
     return max(ok, key=lambda t: (votes[key(t)], -ok.index(t)))
 
 
-def declined_turn(question: str, reply: SQLReply, *, attempts: int, usage: Usage, llm_s: float, start: float, tool_calls: int = 0) -> Turn:
+def declined_turn(
+    question: str, reply: SQLReply, *, attempts: int, usage: Usage, llm_s: float, start: float,
+    tool_calls: int = 0, trace: tuple[Step, ...] = (),
+) -> Turn:
     """No query: the model judged the message not a question about the data. Nothing runs, nothing joins history."""
     reason = reply.reasoning.strip()
     return Turn(
         question=question, sql="", error=f"{NOT_A_QUESTION}: {reason}" if reason else NOT_A_QUESTION, declined=True,
-        attempts=attempts, usage=usage, tool_calls=tool_calls, llm_s=llm_s, total_s=time.perf_counter() - start,
+        attempts=attempts, usage=usage, tool_calls=tool_calls, trace=trace, stop_reason="declined", llm_s=llm_s,
+        total_s=time.perf_counter() - start,
     )  # fmt: skip
+
+
+def budget_reason(cfg: Config, *, calls: int, tokens: int, elapsed_s: float) -> str | None:
+    """The first per-question budget that is used up, or None. Model calls, then tokens, then wall time."""
+    if calls >= cfg.max_turns:
+        return "max_turns"
+    if tokens >= cfg.max_tokens:
+        return "max_tokens"
+    if elapsed_s >= cfg.max_seconds:
+        return "max_seconds"
+    return None
+
+
+def _tokens(usage: Usage) -> int:
+    return usage.prompt_tokens + usage.completion_tokens
 
 
 def build_messages(briefing: str, history: tuple[Turn, ...], question: str, dialect: str = "sqlite") -> list[Message]:
@@ -290,6 +334,65 @@ MODES = ("chat", "agent", "routed")
 Ask = Callable[[str, tuple[Turn, ...]], Turn]
 
 
+class CachedSQL(BaseModel):
+    """SQL stored for a normalised question. A hit re-runs it; the rows are never stored."""
+
+    model_config = ConfigDict(frozen=True)
+    sql: str
+
+
+# Process-wide, keyed by schema fingerprint so a schema change leaves every entry unread.
+# The inner key includes the mode: chat and agent must not serve each other's SQL.
+_ANSWERS: dict[str, tuple[tuple[str, CachedSQL], ...]] = {}
+_ANSWER_LOCK = threading.Lock()
+
+
+def normalise_question(question: str) -> str:
+    """Case and whitespace folded, so a repeated dashboard question hits the cache."""
+    return re.sub(r"\s+", " ", question.strip().casefold())
+
+
+def lookup_answer(fingerprint: str, mode: str, question: str) -> CachedSQL | None:
+    wanted = f"{mode}\n{normalise_question(question)}"
+    with _ANSWER_LOCK:
+        return next((item for key, item in _ANSWERS.get(fingerprint, ()) if key == wanted), None)
+
+
+def store_answer(fingerprint: str, mode: str, question: str, sql: str) -> None:
+    wanted = f"{mode}\n{normalise_question(question)}"
+    with _ANSWER_LOCK:
+        kept = tuple((key, item) for key, item in _ANSWERS.get(fingerprint, ()) if key != wanted)
+        _ANSWERS[fingerprint] = (*kept, (wanted, CachedSQL(sql=sql)))
+
+
+def drop_answer(fingerprint: str, mode: str, question: str) -> None:
+    wanted = f"{mode}\n{normalise_question(question)}"
+    with _ANSWER_LOCK:
+        _ANSWERS[fingerprint] = tuple((key, item) for key, item in _ANSWERS.get(fingerprint, ()) if key != wanted)
+
+
+def clear_answers() -> None:
+    with _ANSWER_LOCK:
+        _ANSWERS.clear()
+
+
+def replay_answer(question: str, sql: str, engine: Engine, cfg: Config, fingerprint: str) -> Turn:
+    """A cache hit: no model call, the stored SQL run again so the rows are current."""
+    start = time.perf_counter()
+    try:
+        columns, rows, truncated = db.query(engine, sql, timeout_s=cfg.sql_timeout_s, max_rows=cfg.max_rows)
+    except db.QueryError as exc:
+        drop_answer(fingerprint, cfg.mode, question)
+        return Turn(
+            question=question, sql=sql, error=str(exc), attempts=0, stop_reason="error",
+            sql_s=time.perf_counter() - start, total_s=time.perf_counter() - start,
+        )  # fmt: skip
+    return Turn(
+        question=question, sql=sql, columns=columns, rows=rows, truncated=truncated, attempts=0,
+        stop_reason="cache", sql_s=time.perf_counter() - start, total_s=time.perf_counter() - start,
+    )  # fmt: skip
+
+
 def make_session(cfg: Config, engine: Engine, tables: tuple[Table, ...], api_key: str) -> Ask:
     """A fresh conversation in chat or agent mode: ask(question, history) -> Turn. Call again to reset.
 
@@ -299,9 +402,17 @@ def make_session(cfg: Config, engine: Engine, tables: tuple[Table, ...], api_key
     if cfg.mode == "routed":
         raise ValueError("routed mode decides per question, then calls make_session with chat or agent")
     briefing = render_briefing(tables)
+    fingerprint = cfg.schema_fingerprint or schema_key(engine)
     index = examples.load_index(cfg.examples_path) if cfg.examples_k else None
-    show = lambda question: examples.render(examples.similar(question, index, cfg.examples_k)) if index else ""
-    cfg = cfg.model_copy(update={"dialect": db.dialect(engine), "cache_key": cfg.cache_key or cache_key(cfg.mode, briefing)})
+
+    def show(question: str) -> str:
+        return examples.render(examples.similar(question, index, cfg.examples_k)) if index else ""
+
+    cfg = cfg.model_copy(update={
+        "dialect": db.dialect(engine),
+        "cache_key": cfg.cache_key or cache_key(cfg.mode, briefing),
+        "schema_fingerprint": fingerprint,
+    })
     if cfg.mode == "agent":
         from src.agent import (  # Strands loads only in agent mode
             answer_with_agent,
@@ -309,12 +420,32 @@ def make_session(cfg: Config, engine: Engine, tables: tuple[Table, ...], api_key
         )
 
         agent = build_agent(tables, engine, cfg, api_key)
-        return lambda question, history: answer_with_agent(agent, question, history=history, engine=engine, cfg=cfg,
-                                                           shown=show(question))
-    ask = answer_by_vote if cfg.drafts > 1 else answer
-    return lambda question, history: ask(
-        question, history=history, engine=engine, briefing=briefing, cfg=cfg, api_key=api_key, shown=show(question)
-    )
+
+        def inner(question: str, history: tuple[Turn, ...]) -> Turn:
+            return answer_with_agent(
+                agent, question, history=history, engine=engine, cfg=cfg, shown=show(question),
+            )
+    else:
+        chat_answer = answer_by_vote if cfg.drafts > 1 else answer
+
+        def inner(question: str, history: tuple[Turn, ...]) -> Turn:
+            return chat_answer(
+                question, history=history, engine=engine, briefing=briefing, cfg=cfg,
+                api_key=api_key, shown=show(question),
+            )
+
+    def ask(question: str, history: tuple[Turn, ...]) -> Turn:
+        # Follow-ups depend on earlier rows, so only a question with no history is cacheable.
+        if not history:
+            hit = lookup_answer(fingerprint, cfg.mode, question)
+            if hit is not None:
+                return replay_answer(question, hit.sql, engine, cfg, fingerprint)
+        turn = inner(question, history)
+        if not history and turn.ok and turn.sql:
+            store_answer(fingerprint, cfg.mode, question, turn.sql)
+        return turn
+
+    return ask
 
 
 def cache_key(mode: str, briefing: str) -> str:

@@ -20,7 +20,7 @@ from sqlalchemy.engine import Engine
 from src import db
 from src.chat import DEFAULT_MODEL, MODES, Ask, Config, Turn, make_session
 from src.context import Table as SchemaTable
-from src.context import cache_path, load_tables
+from src.context import cache_path, load_tables, schema_key
 from src.decider import question_config
 from src.fireworks import FireworksError
 from src.utils import DOCS_DIR
@@ -55,6 +55,7 @@ def main() -> None:
         console.print(f"[yellow]Warning:[/] {db.dialect(engine)} gets no read-only session or query time limit here. "
                       "Connect as a user with only SELECT rights.")
     schemas, docs_dir = tuple(args.schema), Path(args.docs_dir)
+    cfg = cfg.model_copy(update={"schema_fingerprint": schema_key(engine, docs_dir, schemas)})
     status = "Reading the database schema (cached after this)..."
     if args.refresh_schema or not cache_path(engine, docs_dir=docs_dir, schemas=schemas).exists():
         with console.status(status):
@@ -152,6 +153,8 @@ def render_banner(cfg: Config, dialect: str, n_tables: int) -> RenderableType:
 
 
 def render_turn(turn: Turn, model: str) -> RenderableType:
+    if turn.clarification:  # the agent stopped to ask, instead of guessing
+        return Group(Text(), Text(turn.clarification, style="yellow"), Text(format_stats(turn, model), style="dim"))
     if turn.declined:  # not a question about the data: no SQL ran
         return Group(Text(), Text(f"{turn.error}. Try asking about the data.", style="yellow"),
                      Text(format_stats(turn, model), style="dim"))
@@ -164,13 +167,16 @@ def render_turn(turn: Turn, model: str) -> RenderableType:
 def format_stats(turn: Turn, model: str) -> str:
     u = turn.usage
     cached = f", {u.cached_tokens:,} cached" if u.cached_tokens else ""
-    if turn.tool_calls:  # agent mode: attempts counts model calls
+    if turn.stop_reason == "cache":
+        attempts = "cached"
+    elif turn.tool_calls:  # agent mode: attempts counts model calls
         attempts = f"{turn.attempts} model calls, {turn.tool_calls} tool call{'s' if turn.tool_calls != 1 else ''}"
     else:
         attempts = "1 attempt" if turn.attempts == 1 else f"{turn.attempts} attempts"
+    reason = f" · {turn.stop_reason}" if turn.stop_reason and turn.stop_reason != "cache" else ""
     return (
         f"{turn.total_s:.2f}s total: model {turn.llm_s:.2f}s, sql {turn.sql_s:.2f}s · "
-        f"{u.prompt_tokens:,} in{cached} / {u.completion_tokens:,} out tokens · {attempts} · {short_model(model)}"
+        f"{u.prompt_tokens:,} in{cached} / {u.completion_tokens:,} out tokens · {attempts}{reason} · {short_model(model)}"
     )
 
 
